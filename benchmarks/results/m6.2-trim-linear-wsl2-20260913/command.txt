@@ -1,0 +1,15 @@
+Focused matrix command templates (repeat in the allocator order below):
+  build/release/benchmarks/hplf_bench_<variant> --workload <fixed|random> --threads 8 --seed 20260912 --warmup-seconds 1 --seconds 3 --live-slots 4096 --size 64 --sample-every 0 --repetition <1..5> --no-trim --output benchmarks/results/m6.2-trim-linear-wsl2-20260913/throughput.jsonl
+  build/release/benchmarks/hplf_bench_<variant> --workload fixed --threads 8 --seed 20260912 --warmup-seconds 1 --seconds 3 --live-slots 4096 --size 64 --sample-every 100 --repetition <1..5> --no-trim --output benchmarks/results/m6.2-trim-linear-wsl2-20260913/latency.jsonl
+  build/release/benchmarks/hplf_bench_<variant> --workload random --threads 8 --seed 20260912 --warmup-seconds 1 --seconds 3 --live-slots 4096 --size 64 --sample-every 0 --repetition 1 --output benchmarks/results/m6.2-trim-linear-wsl2-20260913/trim.jsonl
+Candidate commit: a78fae6fbb8362e642a253b1f508b7b82f24764d (clean tracked worktree)
+Baseline commit: acb5d376831ffc0aca3bff604e210049edb5e627
+Baseline input: benchmarks/results/m6.1-wsl2-20260913/
+Variants: libc, jemalloc, hplf_locked, hplf_cached_mutex, hplf_cached_atomic
+Throughput: fixed/random, 8 threads, no trim
+Latency: fixed, 8 threads, sample every 100 calls, no trim
+Trim: random, 8 threads, explicit quiescent trim
+Durations: 1s warmup + 3s measured, 5 timing repetitions
+Seed/live slots: 20260912 / 4096
+Order: five-variant rotation changes the first allocator each timing repetition
+Analysis: python3 scripts/analyze_m6_optimization.py benchmarks/results/m6.1-wsl2-20260913 benchmarks/results/m6.2-trim-linear-wsl2-20260913

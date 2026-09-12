@@ -1,0 +1,10 @@
+{
+  "schema": "hplf-m6.2-validation-v1",
+  "baseline_commit": "acb5d376831ffc0aca3bff604e210049edb5e627",
+  "candidate_commit": "a78fae6fbb8362e642a253b1f508b7b82f24764d",
+  "status": "valid",
+  "throughput_rows_per_run": 50,
+  "latency_rows_per_run": 25,
+  "trim_rows_per_run": 5,
+  "timing_repetitions": 5
+}

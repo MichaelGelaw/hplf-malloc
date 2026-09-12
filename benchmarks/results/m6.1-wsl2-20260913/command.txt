@@ -1,0 +1,14 @@
+Command: scripts/run_m6_benchmarks.sh m6.1-wsl2-20260913
+Commit: acb5d376831ffc0aca3bff604e210049edb5e627 (clean tracked worktree)
+Variants: libc, jemalloc, hplf_locked, hplf_cached_mutex, hplf_cached_atomic
+Core: fixed/random/mixed/handoff at threads [1 2 4 8 16]
+Fixed-size boundary probes: 16 and 4096 bytes at threads [1 8]
+Edge: burst/large/ring/churn/queue at threads [1 8]
+Latency: fixed malloc/free sampled every 100 operations at threads [1 8]
+Worker pool: 100000 jobs at workers [1 8], queue capacity 64
+Durations: 1s warmup + 3s measured, 5 repetitions
+Order: five-variant rotation changes the first allocator each repetition
+Timing rows: explicit --no-trim; one separate random/8-thread trim probe per allocator
+Timing environment: WSL2; do not generalize as native-Linux performance
+
+Recovery after 300s trim cap: cached_mutex and cached_atomic rerun with identical parameters and timeout 900s.

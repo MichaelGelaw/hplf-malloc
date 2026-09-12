@@ -1,0 +1,5 @@
+# Raw benchmark manifests hash exact bytes; preserve LF on every platform.
+benchmarks/results/** text eol=lf
+
+# Shell entry points must remain executable by Linux after a Windows git archive.
+*.sh text eol=lf
