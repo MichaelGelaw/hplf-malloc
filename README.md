@@ -39,6 +39,10 @@ Replace `debug` with `debug-clang`, `asan-ubsan`, or `tsan`. Sanitizer builds
 are intentionally separate. The optional jemalloc benchmark comparator can be
 enabled with `-DHPLF_BUILD_JEMALLOC_COMPARATOR=ON`.
 
+For cache hit rates, slab occupancy, mapping counts and contention, enable
+`-DHPLF_BUILD_TELEMETRY=ON` and follow the [diagnostic replay guide](docs/telemetry.md).
+The option adds separate executables and leaves the timed targets unchanged.
+
 To install the locked static/shared library and public header:
 
 ```sh
