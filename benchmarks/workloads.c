@@ -2,6 +2,9 @@
 
 #include "adapter.h"
 #include "../support/random.h"
+#ifdef HPLF_TELEMETRY
+#include "diagnostic.h"
+#endif
 
 #include <errno.h>
 #include <inttypes.h>
@@ -98,6 +101,9 @@ enum run_phase {
     PHASE_WARMUP,
     PHASE_PREPARE_MEASUREMENT,
     PHASE_MEASUREMENT,
+#ifdef HPLF_TELEMETRY
+    PHASE_FLUSH,
+#endif
     PHASE_STOP
 };
 
@@ -110,6 +116,10 @@ struct worker_context {
     struct worker_stats stats;
     struct latency_pair *latency;
     size_t sample_counter;
+#ifdef HPLF_TELEMETRY
+    struct hplf_events events;
+    size_t cached_bytes;
+#endif
 };
 
 struct process_memory {
@@ -142,6 +152,11 @@ struct run_context {
     int phase_initialized;
     int queue_initialized;
     int ring_initialized;
+#ifdef HPLF_TELEMETRY
+    size_t steps;
+    size_t finished;
+    size_t flushed;
+#endif
 };
 
 /*
@@ -756,6 +771,11 @@ static int run_queue_phase(struct worker_context *worker,
                 stats->checksum += mix64(item.key);
             }
             ++stats->completed;
+#ifdef HPLF_TELEMETRY
+            if (sequence == run->steps) {
+                break;
+            }
+#endif
             if (!monotonic_ns(&now)) {
                 return 0;
             }
@@ -794,6 +814,11 @@ static int run_queue_phase(struct worker_context *worker,
                 }
                 break;
             }
+#ifdef HPLF_TELEMETRY
+            if (sequence == run->steps) {
+                break;
+            }
+#endif
             if (!monotonic_ns(&now)) {
                 queue_abort(run);
                 break;
@@ -1405,3 +1430,150 @@ join_workers:
     destroy_run(&run);
     return 1;
 }
+
+#ifdef HPLF_TELEMETRY
+/* SD-026: use the same trace, payload checks and handoff queue as the timed
+ * harness, with a fixed operation budget and no warmup or latency sampling. */
+static void *diagnostic_worker(void *argument)
+{
+    struct worker_context *worker = argument;
+    struct run_context *run = worker->run;
+
+    signal_counter(run, &run->ready);
+    if (!wait_for_phase(worker, PHASE_PREPARE_MEASUREMENT)) {
+        return NULL;
+    }
+    if (!prepare_slots(worker)) {
+        atomic_store(&run->failed, 1);
+    }
+    signal_counter(run, &run->measurement_ready);
+    if (!wait_for_phase(worker, PHASE_MEASUREMENT)) {
+        goto cleanup;
+    }
+    if (run->config->workload == BENCHMARK_HANDOFF) {
+        if (!run_queue_phase(worker, &worker->stats)) {
+            queue_abort(run);
+        }
+    } else {
+        const struct trace_entry *trace =
+            &run->traces[worker->index * run->trace_length];
+        for (size_t i = 0; i < run->steps; ++i) {
+            if (!execute_entry(worker, &trace[i % run->trace_length], &worker->stats)) {
+                atomic_store(&run->failed, 1);
+                break;
+            }
+        }
+    }
+
+    /* No worker flushes while another can still observe the shared lists.
+     * Both handoffs use the phase mutex to publish worker-owned data. */
+    worker->events = hplf_thread_events;
+    worker->cached_bytes = hplf_telemetry_cached_bytes();
+    signal_counter(run, &run->finished);
+    if (wait_for_phase(worker, PHASE_FLUSH)) {
+        benchmark_flush();
+        signal_counter(run, &run->flushed);
+        (void)wait_for_phase(worker, PHASE_STOP);
+    }
+cleanup:
+    cleanup_slots(worker);
+    benchmark_flush();
+    return NULL;
+}
+
+static bool diagnostic_snapshot(struct run_context *run,
+                                struct diagnostic_result *result)
+{
+    const struct benchmark_config *config = run->config;
+    size_t live = 0;
+    size_t sources = config->workload == BENCHMARK_HANDOFF && config->threads > 1
+                         ? config->threads / 2 : config->threads;
+
+    result->heap = hplf_telemetry_heap_quiescent();
+    result->live = hplf_telemetry_mappings_quiescent();
+    result->trace_checksum = trace_checksum(run);
+    for (size_t i = 0; i < config->threads; ++i) {
+        const struct worker_context *worker = &run->workers[i];
+        result->cached_bytes += worker->cached_bytes;
+        result->operations += worker->stats.completed;
+        result->payload_checksum += worker->stats.checksum;
+#define ACCUMULATE(field) result->events.field += worker->events.field;
+        HPLF_EVENT_FIELDS(ACCUMULATE)
+#undef ACCUMULATE
+        for (size_t slot = 0; slot < config->live_slots; ++slot) {
+            const struct live_slot *entry = &worker->slots[slot];
+            if (entry->pointer != NULL) {
+                if (!payload_check(entry->pointer, entry->size, entry->key,
+                                   &result->payload_checksum)) {
+                    return false;
+                }
+                ++live;
+                result->requested_bytes += entry->size;
+            }
+        }
+    }
+    /* All dedicated allocations in these workloads are immediate pairs. */
+    return result->operations == sources * run->steps &&
+           result->heap.live_slots == live &&
+           result->heap.live_capacity >= result->requested_bytes;
+}
+
+bool benchmark_diagnose(const struct benchmark_config *config, size_t steps,
+                        struct diagnostic_result *result)
+{
+    struct run_context run;
+    size_t created = 0;
+    bool success = false;
+
+    if (config == NULL || result == NULL || config->threads == 0 ||
+        config->threads > MAX_THREADS || config->live_slots == 0 ||
+        config->live_slots > MAX_LIVE_SLOTS || config->fixed_size == 0 ||
+        steps == 0 || steps > SIZE_MAX / config->threads ||
+        config->sample_every != 0 || config->workload > BENCHMARK_HANDOFF) {
+        return false;
+    }
+    *result = (struct diagnostic_result){0};
+    if (!prepare_run(&run, config)) {
+        destroy_run(&run);
+        return false;
+    }
+    run.steps = steps;
+    run.deadline_ns = UINT64_MAX;
+    for (; created < config->threads; ++created) {
+        if (pthread_create(&run.threads[created], NULL, diagnostic_worker,
+                           &run.workers[created]) != 0) {
+            goto stop;
+        }
+    }
+    wait_for_count(&run, &run.ready);
+    set_phase(&run, PHASE_PREPARE_MEASUREMENT);
+    wait_for_count(&run, &run.measurement_ready);
+    if (atomic_load(&run.failed)) {
+        goto stop;
+    }
+    reset_phase_state(&run);
+    set_phase(&run, PHASE_MEASUREMENT);
+    wait_for_count(&run, &run.finished);
+    set_phase(&run, PHASE_FLUSH);
+    wait_for_count(&run, &run.flushed);
+    success = !atomic_load(&run.failed) && diagnostic_snapshot(&run, result);
+
+stop:
+    set_phase(&run, PHASE_STOP);
+    for (size_t i = 0; i < created; ++i) {
+        if (pthread_join(run.threads[i], NULL) != 0) {
+            /* No safe reclamation or return past stack-owned worker state. */
+            abort();
+        }
+    }
+    destroy_run(&run);
+    benchmark_flush();
+    result->after_free = hplf_telemetry_mappings_quiescent();
+    result->trimmed_bytes = benchmark_trim();
+    result->after_trim = hplf_telemetry_mappings_quiescent();
+    return success && result->after_free.mapped_bytes == result->heap.slab_bytes &&
+           result->trimmed_bytes == result->after_free.mapped_bytes &&
+           result->after_trim.mapped_bytes == 0 &&
+           result->after_trim.maps == result->after_trim.unmaps;
+}
+#endif

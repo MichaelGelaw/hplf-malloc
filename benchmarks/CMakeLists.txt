@@ -64,6 +64,18 @@ target_link_libraries(hplf_bench_cached_atomic PRIVATE
     Threads::Threads
 )
 
+if(HPLF_BUILD_TELEMETRY)
+    foreach(variant IN ITEMS locked cached_mutex cached_atomic)
+        set(target hplf_diagnose_${variant})
+        add_executable(${target} diagnostic_main.c workloads.c adapters/hplf.c)
+        hplf_configure_target(${target})
+        target_compile_definitions(${target} PRIVATE
+            HPLF_BENCHMARK_ADAPTER_NAME="hplf_${variant}")
+        target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_link_libraries(${target} PRIVATE hplf_telemetry_${variant})
+    endforeach()
+endif()
+
 if(BUILD_TESTING)
     set(HPLF_BENCHMARK_SMOKE_ARGUMENTS
         --threads 2
