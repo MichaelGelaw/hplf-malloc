@@ -15,6 +15,25 @@ class CliTests(unittest.TestCase):
                   "--live-slots", "1"]
     worker_args = ["--workers", "1", "--jobs", "1"]
 
+    def test_seed_matches_worker(self):
+        for seed in (0, 1):
+            args = [BENCH, *self.bench_args, "--workload", "random",
+                    "--threads", str(seed + 1), "--live-slots", "32",
+                    "--seconds", "0.03", "--seed", str(seed)]
+            rows = [json.loads(subprocess.check_output(args, timeout=10))
+                    for _ in range(2)]
+            self.assertEqual(rows[0]["trace_checksum"], rows[1]["trace_checksum"])
+            for row in rows:
+                self.assertGreater(row["malloc_calls"], 0)
+                self.assertGreater(row["free_calls"], 0)
+
+    def test_all_latency_pairs_recorded(self):
+        args = [BENCH, *self.bench_args, "--seconds", "0.03", "--sample-every", "1"]
+        row = json.loads(subprocess.check_output(args, timeout=10))
+        self.assertEqual(row["latency_method"], "histogram-512-v1")
+        self.assertEqual(row["allocation_sample_count"], row["completed_operations"])
+        self.assertEqual(row["free_sample_count"], row["completed_operations"])
+
     def test_commit_string_round_trip(self):
         commit = 'test"\\path\n\tend'
         env = dict(os.environ, HPLF_BENCHMARK_COMMIT=commit)

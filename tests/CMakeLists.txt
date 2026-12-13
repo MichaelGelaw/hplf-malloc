@@ -441,6 +441,10 @@ hplf_add_stress_test(hplf_test_stress_cached_atomic
     hplf_test_cached_atomic_core cached_atomic TRUE)
 
 foreach(variant IN ITEMS locked cached_mutex cached_atomic)
+    add_test(NAME stress_${variant}_large_only
+        COMMAND hplf_test_stress_${variant} --threads 1 --operations 1 --seed 0)
+    set_tests_properties(stress_${variant}_large_only PROPERTIES
+        LABELS "stress;${variant}" TIMEOUT 10)
     add_test(NAME stress_${variant}_smoke
         COMMAND hplf_test_stress_${variant}
             --threads 4
@@ -494,7 +498,7 @@ set_tests_properties(installed_client PROPERTIES
 add_executable(hplf_test_benchmark_failures test_benchmark_failures.c)
 hplf_configure_target(hplf_test_benchmark_failures)
 target_link_libraries(hplf_test_benchmark_failures PRIVATE Threads::Threads)
-foreach(scenario IN ITEMS realloc payload clock queue ring error-buffer)
+foreach(scenario IN ITEMS realloc payload clock queue ring error-buffer latency)
     add_test(NAME benchmark_failure_${scenario}
         COMMAND hplf_test_benchmark_failures ${scenario})
     set_tests_properties(benchmark_failure_${scenario} PROPERTIES

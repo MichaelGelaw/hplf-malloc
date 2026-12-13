@@ -1,6 +1,7 @@
 #include "workloads.h"
 
 #include "adapter.h"
+#include "../support/random.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -16,7 +17,32 @@
 #define MAX_LIVE_SLOTS ((size_t)100000)
 #define MAX_TRACE_ENTRIES ((size_t)8000000)
 #define TOUCHED_PREFIX ((size_t)64)
-#define MAX_LATENCY_SAMPLES ((size_t)100000)
+/* SD-024: retain every scheduled sample with bounded per-worker storage.
+ * Bins are exact below 1024 ns. Each doubling above that uses 512 bins,
+ * and reported lower bounds underestimate by less than 1/512. */
+#define LATENCY_WIDTH ((size_t)512)
+#define LATENCY_BINS (56 * LATENCY_WIDTH)
+
+struct latency_histogram {
+    size_t bins[LATENCY_BINS];
+    size_t count;
+};
+
+struct latency_pair {
+    struct latency_histogram allocation;
+    struct latency_histogram release;
+};
+
+static void record_latency(struct latency_histogram *histogram, uint64_t ns)
+{
+    size_t offset = 0;
+    while (ns >= 2 * LATENCY_WIDTH) {
+        ns >>= 1;
+        offset += LATENCY_WIDTH;
+    }
+    ++histogram->bins[offset + (size_t)ns];
+    ++histogram->count;
+}
 
 enum trace_kind {
     TRACE_PAIR,
@@ -82,11 +108,7 @@ struct worker_context {
     size_t index;
     struct live_slot *slots;
     struct worker_stats stats;
-    uint64_t *allocation_samples;
-    uint64_t *free_samples;
-    size_t allocation_sample_count;
-    size_t free_sample_count;
-    size_t sample_capacity;
+    struct latency_pair *latency;
     size_t sample_counter;
 };
 
@@ -127,26 +149,6 @@ struct run_context {
  * phase_mutex, and cannot enter a timed phase until the main thread publishes its
  * deadline with the same mutex/condition-variable handoff.
  */
-
-static uint64_t mix64(uint64_t value)
-{
-    value ^= value >> 30;
-    value *= UINT64_C(0xbf58476d1ce4e5b9);
-    value ^= value >> 27;
-    value *= UINT64_C(0x94d049bb133111eb);
-    return value ^ (value >> 31);
-}
-
-static uint64_t random_next(uint64_t *state)
-{
-    uint64_t value = *state;
-
-    value ^= value >> 12;
-    value ^= value << 25;
-    value ^= value >> 27;
-    *state = value;
-    return value * UINT64_C(0x2545f4914f6cdd1d);
-}
 
 static int monotonic_ns(uint64_t *value)
 {
@@ -354,7 +356,7 @@ static int generate_traces(struct run_context *run)
     }
 
     for (worker = 0; worker < config->threads; ++worker) {
-        uint64_t state = mix64(config->seed ^ worker);
+        uint64_t state = worker_random_state(config->seed, worker);
         size_t index;
 
         for (index = 0; index < run->trace_length; ++index) {
@@ -454,9 +456,7 @@ static int execute_pair(struct worker_context *worker,
     struct live_slot temporary = {0};
     int sample = worker->run->config->sample_every != 0 &&
                  ++worker->sample_counter %
-                         worker->run->config->sample_every == 0 &&
-                 worker->allocation_sample_count < worker->sample_capacity &&
-                 worker->free_sample_count < worker->sample_capacity;
+                         worker->run->config->sample_every == 0;
 
     if (!sample) {
         return slot_allocate(&temporary, entry, stats, 0) &&
@@ -480,7 +480,7 @@ static int execute_pair(struct worker_context *worker,
         if (temporary.pointer == NULL) {
             return 0;
         }
-        worker->allocation_samples[worker->allocation_sample_count++] = end - start;
+        record_latency(&worker->latency->allocation, end - start);
         temporary.size = entry->size;
         temporary.key = entry->key;
         (void)payload_fill(temporary.pointer, temporary.size, temporary.key);
@@ -500,7 +500,7 @@ static int execute_pair(struct worker_context *worker,
             return 0;
         }
         ++stats->free_calls;
-        worker->free_samples[worker->free_sample_count++] = end - start;
+        record_latency(&worker->latency->release, end - start);
     }
     return 1;
 }
@@ -1028,8 +1028,9 @@ static void *run_worker(void *opaque)
     if (!wait_for_phase(worker, PHASE_PREPARE_MEASUREMENT)) {
         goto done;
     }
-    worker->allocation_sample_count = 0;
-    worker->free_sample_count = 0;
+    if (worker->latency != NULL) {
+        memset(worker->latency, 0, sizeof(*worker->latency));
+    }
     worker->sample_counter = 0;
     if (!prepare_slots(worker)) {
         atomic_store(&run->failed, 1);
@@ -1120,17 +1121,8 @@ static int prepare_run(struct run_context *run,
             return 0;
         }
         if (config->sample_every != 0) {
-            size_t capacity = MAX_LATENCY_SAMPLES / config->threads;
-
-            run->workers[worker].sample_capacity = capacity != 0 ? capacity : 1;
-            run->workers[worker].allocation_samples =
-                calloc(run->workers[worker].sample_capacity,
-                       sizeof(*run->workers[worker].allocation_samples));
-            run->workers[worker].free_samples =
-                calloc(run->workers[worker].sample_capacity,
-                       sizeof(*run->workers[worker].free_samples));
-            if (run->workers[worker].allocation_samples == NULL ||
-                run->workers[worker].free_samples == NULL) {
+            run->workers[worker].latency = calloc(1, sizeof(struct latency_pair));
+            if (run->workers[worker].latency == NULL) {
                 return 0;
             }
         }
@@ -1171,12 +1163,7 @@ static void destroy_run(struct run_context *run)
 
     if (run->config != NULL) {
         for (worker = 0; worker < run->config->threads; ++worker) {
-            free(run->workers != NULL
-                     ? run->workers[worker].free_samples
-                     : NULL);
-            free(run->workers != NULL
-                     ? run->workers[worker].allocation_samples
-                     : NULL);
+            free(run->workers != NULL ? run->workers[worker].latency : NULL);
             free(run->workers != NULL ? run->workers[worker].slots : NULL);
         }
     }
@@ -1217,91 +1204,47 @@ static int deadline_from_now(uint64_t duration_ns,
            ((*deadline = *start + duration_ns), 1);
 }
 
-static int compare_u64(const void *left, const void *right)
+static size_t latency_percentile(const struct latency_histogram *histogram,
+                                 size_t percentile)
 {
-    uint64_t first = *(const uint64_t *)left;
-    uint64_t second = *(const uint64_t *)right;
+    size_t rank = (histogram->count / 100) * percentile +
+                  ((histogram->count % 100) * percentile + 99) / 100;
 
-    return first < second ? -1 : first > second;
+    for (size_t i = 0; i < LATENCY_BINS; ++i) {
+        if (rank <= histogram->bins[i]) {
+            size_t group = i / LATENCY_WIDTH;
+            return group == 0 ? i : (LATENCY_WIDTH + i % LATENCY_WIDTH) << (group - 1);
+        }
+        rank -= histogram->bins[i];
+    }
+    return 0;
 }
 
-static size_t percentile_nearest_rank(const uint64_t *samples,
-                                      size_t count,
-                                      size_t percentile)
+static void summarize_latency(struct run_context *run,
+                              struct benchmark_result *result)
 {
-    size_t index = (count * percentile + 99) / 100;
-
-    return (size_t)samples[index == 0 ? 0 : index - 1];
-}
-
-static int summarize_latency(const struct run_context *run,
-                             struct benchmark_result *result)
-{
-    uint64_t *allocation_samples;
-    uint64_t *free_samples;
-    size_t allocation_count = 0;
-    size_t free_count = 0;
-    size_t allocation_offset = 0;
-    size_t free_offset = 0;
-    size_t worker;
-
-    for (worker = 0; worker < run->config->threads; ++worker) {
-        allocation_count += run->workers[worker].allocation_sample_count;
-        free_count += run->workers[worker].free_sample_count;
+    /* All workers have joined. Pool observations, preserving their weights. */
+    struct latency_pair *total = run->workers[0].latency;
+    if (total == NULL) {
+        return;
     }
-    result->allocation_sample_count = allocation_count;
-    result->free_sample_count = free_count;
-    if (allocation_count == 0 && free_count == 0) {
-        return 1;
-    }
-    allocation_samples = malloc(allocation_count * sizeof(*allocation_samples));
-    free_samples = malloc(free_count * sizeof(*free_samples));
-    if ((allocation_count != 0 && allocation_samples == NULL) ||
-        (free_count != 0 && free_samples == NULL)) {
-        free(free_samples);
-        free(allocation_samples);
-        return 0;
-    }
-    for (worker = 0; worker < run->config->threads; ++worker) {
-        const struct worker_context *source = &run->workers[worker];
-
-        if (source->allocation_sample_count != 0) {
-            memcpy(&allocation_samples[allocation_offset],
-                   source->allocation_samples,
-                   source->allocation_sample_count * sizeof(*allocation_samples));
+    for (size_t i = 1; i < run->config->threads; ++i) {
+        const struct latency_pair *source = run->workers[i].latency;
+        total->allocation.count += source->allocation.count;
+        total->release.count += source->release.count;
+        for (size_t j = 0; j < LATENCY_BINS; ++j) {
+            total->allocation.bins[j] += source->allocation.bins[j];
+            total->release.bins[j] += source->release.bins[j];
         }
-        if (source->free_sample_count != 0) {
-            memcpy(&free_samples[free_offset],
-                   source->free_samples,
-                   source->free_sample_count * sizeof(*free_samples));
-        }
-        allocation_offset += source->allocation_sample_count;
-        free_offset += source->free_sample_count;
     }
-    if (allocation_count != 0) {
-        qsort(allocation_samples,
-              allocation_count,
-              sizeof(*allocation_samples),
-              compare_u64);
-        result->allocation_latency_p50_ns =
-            percentile_nearest_rank(allocation_samples, allocation_count, 50);
-        result->allocation_latency_p95_ns =
-            percentile_nearest_rank(allocation_samples, allocation_count, 95);
-        result->allocation_latency_p99_ns =
-            percentile_nearest_rank(allocation_samples, allocation_count, 99);
-    }
-    if (free_count != 0) {
-        qsort(free_samples, free_count, sizeof(*free_samples), compare_u64);
-        result->free_latency_p50_ns =
-            percentile_nearest_rank(free_samples, free_count, 50);
-        result->free_latency_p95_ns =
-            percentile_nearest_rank(free_samples, free_count, 95);
-        result->free_latency_p99_ns =
-            percentile_nearest_rank(free_samples, free_count, 99);
-    }
-    free(free_samples);
-    free(allocation_samples);
-    return 1;
+    result->allocation_sample_count = total->allocation.count;
+    result->free_sample_count = total->release.count;
+    result->allocation_latency_p50_ns = latency_percentile(&total->allocation, 50);
+    result->allocation_latency_p95_ns = latency_percentile(&total->allocation, 95);
+    result->allocation_latency_p99_ns = latency_percentile(&total->allocation, 99);
+    result->free_latency_p50_ns = latency_percentile(&total->release, 50);
+    result->free_latency_p95_ns = latency_percentile(&total->release, 95);
+    result->free_latency_p99_ns = latency_percentile(&total->release, 99);
 }
 
 int benchmark_run(const struct benchmark_config *config,
@@ -1422,11 +1365,7 @@ join_workers:
         return 0;
     }
     result->elapsed_ns = latest_end - run.measurement_start_ns;
-    if (!summarize_latency(&run, result)) {
-        (void)snprintf(error, error_size, "failed to summarize latency samples");
-        destroy_run(&run);
-        return 0;
-    }
+    summarize_latency(&run, result);
     memory_available = process_memory_snapshot(&post_free_memory) &&
                        memory_available;
     if (config->trim_after_run) {

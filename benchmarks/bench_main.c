@@ -307,7 +307,7 @@ static int write_result(FILE *output,
                    "\"checksum\":\"%016" PRIx64 "\","
                    "\"trim_attempted\":%s,\"trimmed_bytes\":%zu,"
                    "\"trim_elapsed_ns\":%s,\"sample_every\":%zu,"
-                   "\"sample_count\":%s,"
+                   "\"sample_count\":%s,\"latency_method\":%s,"
                    "\"allocation_sample_count\":%s,"
                    "\"allocation_latency_p50_ns\":%s,"
                    "\"allocation_latency_p95_ns\":%s,"
@@ -351,6 +351,7 @@ static int write_result(FILE *output,
                    command->config.sample_every,
                    nullable_size(sample_count_text, sample_count != 0,
                                  sample_count),
+                   command->config.sample_every ? "\"histogram-512-v1\"" : "null",
                    nullable_size(allocation_count_text,
                                  result->allocation_sample_count != 0,
                                  result->allocation_sample_count),

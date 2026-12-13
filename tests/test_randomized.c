@@ -2,6 +2,7 @@
 
 #include "os_memory.h"
 #include "pattern.h"
+#include "../support/random.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -25,17 +26,6 @@ struct live_allocation {
     size_t size;
     uint64_t pattern_key;
 };
-
-static uint64_t next_random(uint64_t *state)
-{
-    uint64_t value = *state;
-
-    value ^= value >> 12;
-    value ^= value << 25;
-    value ^= value >> 27;
-    *state = value;
-    return value * UINT64_C(0x2545f4914f6cdd1d);
-}
 
 static size_t random_size(uint64_t random, size_t operation)
 {
@@ -144,8 +134,8 @@ static int run_seed(uint64_t seed)
     size_t operation;
 
     for (operation = 0; operation < OPERATIONS_PER_SEED; ++operation) {
-        uint64_t random = next_random(&state);
-        size_t slot = (size_t)(random % LIVE_SLOTS);
+        uint64_t action = random_next(&state);
+        size_t slot = (size_t)(random_next(&state) % LIVE_SLOTS);
         struct live_allocation *entry = &live[slot];
 
         if (operation == OPERATIONS_PER_SEED / 2) {
@@ -153,10 +143,10 @@ static int run_seed(uint64_t seed)
         }
 
         if (entry->pointer == NULL) {
-            size_t size = random_size(next_random(&state), operation);
-            uint64_t key = next_random(&state);
+            size_t size = random_size(random_next(&state), operation);
+            uint64_t key = random_next(&state);
 
-            if ((random & 3) == 0) {
+            if ((action & 3) == 0) {
                 size_t index;
 
                 entry->pointer = hplf_calloc(1, size);
@@ -172,17 +162,17 @@ static int run_seed(uint64_t seed)
             entry->pattern_key = key;
             hplf_test_pattern_fill(entry->pointer, size, key);
             CHECK(check_new_interval(live, slot) == 0);
-        } else if ((random & 3) == 0) {
+        } else if ((action & 3) == 0) {
             CHECK(hplf_test_pattern_matches(entry->pointer,
                                             entry->size,
                                             entry->pattern_key));
             hplf_free(entry->pointer);
             *entry = (struct live_allocation){0};
         } else {
-            size_t new_size = random_size(next_random(&state), operation);
+            size_t new_size = random_size(random_next(&state), operation);
             size_t preserved = entry->size < new_size ? entry->size : new_size;
             unsigned char *replacement;
-            uint64_t new_key = next_random(&state);
+            uint64_t new_key = random_next(&state);
 
             CHECK(hplf_test_pattern_matches(entry->pointer,
                                             entry->size,

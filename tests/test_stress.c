@@ -1,6 +1,8 @@
 #include <hplf/allocator.h>
 
 #include "pattern.h"
+#include "size_class.h"
+#include "../support/random.h"
 
 #ifdef HPLF_STRESS_CACHED
 #include "allocator_test.h"
@@ -71,27 +73,8 @@ struct stress_worker {
     size_t first_operation;
     size_t operation_count;
     size_t completed;
+    bool used_slab;
 };
-
-static uint64_t next_random(uint64_t *state)
-{
-    uint64_t value = *state;
-
-    value ^= value >> 12;
-    value ^= value << 25;
-    value ^= value >> 27;
-    *state = value;
-    return value * UINT64_C(0x2545f4914f6cdd1d);
-}
-
-static uint64_t mix64(uint64_t value)
-{
-    value ^= value >> 30;
-    value *= UINT64_C(0xbf58476d1ce4e5b9);
-    value ^= value >> 27;
-    value *= UINT64_C(0x94d049bb133111eb);
-    return value ^ (value >> 31);
-}
 
 static size_t stress_size(uint64_t random, size_t operation)
 {
@@ -150,7 +133,7 @@ static void *run_stress_worker(void *argument)
 {
     struct stress_worker *worker = argument;
     struct stress_live live[HPLF_STRESS_LIVE_SLOTS] = {0};
-    uint64_t state = mix64(worker->shared->config.seed ^ worker->index);
+    uint64_t state = worker_random_state(worker->shared->config.seed, worker->index);
     size_t local_operation;
 
     while (!atomic_load_explicit(&worker->shared->start, memory_order_acquire)) {
@@ -162,8 +145,8 @@ static void *run_stress_worker(void *argument)
          atomic_load(&worker->shared->failure.code) == STRESS_OK;
          ++local_operation) {
         size_t operation = worker->first_operation + local_operation;
-        uint64_t random = next_random(&state);
-        size_t slot = (size_t)(random % HPLF_STRESS_LIVE_SLOTS);
+        uint64_t action = random_next(&state);
+        size_t slot = (size_t)(random_next(&state) % HPLF_STRESS_LIVE_SLOTS);
         struct stress_live *entry = &live[slot];
 
         if (!check_entry(worker,
@@ -174,10 +157,10 @@ static void *run_stress_worker(void *argument)
             break;
         }
         if (entry->pointer == NULL) {
-            size_t size = stress_size(next_random(&state), operation);
-            uint64_t key = next_random(&state);
+            size_t size = stress_size(random_next(&state), operation);
+            uint64_t key = random_next(&state);
 
-            if ((random & 7) == 0) {
+            if ((action & 7) == 0) {
                 size_t byte;
 
                 entry->pointer = hplf_calloc(1, size);
@@ -214,14 +197,14 @@ static void *run_stress_worker(void *argument)
             entry->size = size;
             entry->key = key;
             hplf_test_pattern_fill(entry->pointer, entry->size, entry->key);
-        } else if ((random & 3) == 0) {
+        } else if ((action & 3) == 0) {
             hplf_free(entry->pointer);
             *entry = (struct stress_live){0};
         } else {
-            size_t new_size = stress_size(next_random(&state), operation);
+            size_t new_size = stress_size(random_next(&state), operation);
             size_t preserved = entry->size < new_size ? entry->size : new_size;
             unsigned char *replacement;
-            uint64_t new_key = next_random(&state);
+            uint64_t new_key = random_next(&state);
 
             replacement = hplf_realloc(entry->pointer, new_size);
 
@@ -258,6 +241,9 @@ static void *run_stress_worker(void *argument)
             hplf_test_pattern_fill(entry->pointer, entry->size, entry->key);
         }
 
+        if (entry->pointer != NULL && entry->size <= HPLF_MAX_SMALL_SIZE) {
+            worker->used_slab = true;
+        }
         ++worker->completed;
         if ((local_operation & 1023) == 0) {
             size_t live_slot;
@@ -377,6 +363,7 @@ int main(int argc, char **argv)
     size_t index;
     size_t completed = 0;
     size_t released;
+    bool used_slab = false;
     int code;
 
     if (!parse_arguments(argc, argv, &shared.config)) {
@@ -414,6 +401,7 @@ int main(int argc, char **argv)
             report_failure(&shared, STRESS_THREAD_JOIN, index, 0, 0, 0, error);
         } else {
             completed += workers[index].completed;
+            used_slab |= workers[index].used_slab;
         }
     }
     if (atomic_load(&shared.failure.code) == STRESS_OK &&
@@ -447,7 +435,7 @@ int main(int argc, char **argv)
     released = 0;
     if (atomic_load(&shared.failure.code) == STRESS_OK) {
         released = hplf_trim_quiescent();
-        if (released == 0) {
+        if (used_slab && released == 0) {
             report_failure(&shared, STRESS_TRIM, SIZE_MAX, completed, 0, 0, 0);
         }
     }

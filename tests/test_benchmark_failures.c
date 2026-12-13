@@ -153,7 +153,7 @@ static int test_sample_clock_failure_cleanup(void)
 {
     struct benchmark_config config = config_for(BENCHMARK_FIXED);
     struct run_context run = {.config = &config};
-    struct worker_context worker = {.run = &run, .sample_capacity = 1};
+    struct worker_context worker = {.run = &run};
     struct worker_stats stats = {0};
     struct trace_entry entry = {.size = 64, .key = 4};
 
@@ -172,10 +172,16 @@ static int test_queued_failure_cleanup(void)
     struct run_context run;
     struct queue_item item = {.size = 64};
 
-    CHECK(prepare_run(&run, &config));
+    if (!prepare_run(&run, &config)) {
+        destroy_run(&run);
+        return 1;
+    }
     item.pointer = benchmark_allocate(item.size);
-    CHECK(item.pointer != NULL);
-    CHECK(queue_push(&run, item));
+    if (item.pointer == NULL || !queue_push(&run, item)) {
+        benchmark_deallocate(item.pointer);
+        destroy_run(&run);
+        return 1;
+    }
     destroy_run(&run);
     CHECK(allocations == NULL);
     return 0;
@@ -188,8 +194,14 @@ static int test_ring_failure_before_entry(void)
     pthread_t thread;
     size_t before = allocation_calls;
 
-    CHECK(prepare_run(&run, &config));
-    CHECK(pthread_create(&thread, NULL, run_worker, &run.workers[0]) == 0);
+    if (!prepare_run(&run, &config)) {
+        destroy_run(&run);
+        return 1;
+    }
+    if (pthread_create(&thread, NULL, run_worker, &run.workers[0]) != 0) {
+        destroy_run(&run);
+        return 1;
+    }
     wait_for_count(&run, &run.ready);
     set_phase(&run, PHASE_PREPARE_WARMUP);
     wait_for_count(&run, &run.warmup_ready);
@@ -203,9 +215,26 @@ static int test_ring_failure_before_entry(void)
     set_phase(&run, PHASE_STOP);
     CHECK(pthread_join(thread, NULL) == 0);
     fail_allocations = 0;
-    CHECK(allocation_calls == before + 1);
     destroy_run(&run);
+    CHECK(allocation_calls == before + 1);
     CHECK(allocations == NULL);
+    return 0;
+}
+
+static int test_latency_window(void)
+{
+    static struct latency_histogram histogram;
+    for (size_t i = 0; i < 100000; ++i) {
+        record_latency(&histogram, 80);
+    }
+    for (size_t i = 0; i < 2000; ++i) {
+        record_latency(&histogram, 4096);
+    }
+    CHECK(histogram.count == 102000);
+    CHECK(latency_percentile(&histogram, 95) == 80);
+    CHECK(latency_percentile(&histogram, 99) == 4096);
+    record_latency(&histogram, UINT64_MAX);
+    CHECK(latency_percentile(&histogram, 100) == (UINT64_C(1023) << 54));
     return 0;
 }
 
@@ -220,6 +249,7 @@ static int test_null_error_buffer(void)
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
+    if (strcmp(argv[1], "latency") == 0) return test_latency_window();
     if (strcmp(argv[1], "realloc") == 0) return test_realloc_validation_cleanup();
     if (strcmp(argv[1], "payload") == 0) return test_corrupt_pair_cleanup();
     if (strcmp(argv[1], "clock") == 0) return test_sample_clock_failure_cleanup();
