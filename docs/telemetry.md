@@ -60,6 +60,32 @@ per worker. The verifier requires matching trace checksums, live block counts,
 requested bytes and live capacity across the three budgets at each thread
 count. Use `--verify` alone to verify either campaign.
 
+## Retention under repeated work
+
+![The cached variants grow from about 132 MiB to 698 and 804 MiB while locked stays near 37 MiB](slab-retention.svg)
+
+The [WSL2 growth probe](../benchmarks/results/m8-growth-wsl2-20261213/telemetry_summary.csv)
+records a separate process for every point and repetition. At one thread
+all variants mapped 5.5 MiB of slabs at every step count. At eight threads,
+the live totals at each checkpoint were 5,628 blocks, 10.95 MiB requested
+and 12.77 MiB of class capacity.
+
+| Steps per worker | Locked MiB | Cached mutex MiB | Cached atomic MiB |
+| ---: | ---: | ---: | ---: |
+| 65,536 | 37.00 | 132.13 | 131.19 |
+| 262,144 | 37.31 | 460.25 | 456.88 |
+| 524,288 | 36.94 | 697.63 | 803.81 |
+
+At the last checkpoint the median fully empty slab mappings alone occupied
+607.88 MiB for cached mutex and 712.56 MiB for cached atomic. Before flushing,
+the eight local caches together held less than 0.5 MiB of slot storage in the
+median run for each variant. Thus reducing the local byte cap alone offers
+little direct saving. The larger question is how often shared free blocks
+are unavailable to other workers during a refill. The counters cannot tell
+whether an empty list reflects actual demand or a concurrent detachment.
+All 90 runs released every allocator mapping after cleanup and quiescent trim.
+These three checkpoints establish growth over the tested interval only.
+
 ## Read the counters
 
 1. **Before flushing**, workers save thread-local event counts and the amount
