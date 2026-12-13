@@ -1,0 +1,12 @@
+Command: scripts/run_m6_benchmarks.sh m8-wsl2-20261213
+Commit: 0391974eafcfa7373fd5b9942b9a464b2e2f9120 (clean tracked worktree)
+Variants: libc, jemalloc, hplf_locked, hplf_cached_mutex, hplf_cached_atomic
+Core: fixed/random/mixed/handoff at threads [1 2 4 8 16]
+Fixed-size boundary probes: 16 and 4096 bytes at threads [1 8]
+Edge: burst/large/ring/churn/queue at threads [1 8]
+Latency: fixed malloc/free sampled every 100 operations at threads [1 8]
+Worker pool: 100000 jobs at workers [1 8], queue capacity 64
+Durations: 1s warmup + 3s measured, 5 repetitions
+Order: five-variant rotation changes the first allocator each repetition
+Timing rows: explicit --no-trim; one separate random/8-thread trim probe per allocator
+Timing environment: WSL2 (see environment.json)

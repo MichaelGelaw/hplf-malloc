@@ -1,0 +1,11 @@
+variant,workload,threads,fixed_size_bytes,repetitions,allocation_samples_total,free_samples_total,median_run_allocation_latency_p50_ns,median_run_allocation_latency_p95_ns,median_run_allocation_latency_p99_ns,median_run_free_latency_p50_ns,median_run_free_latency_p95_ns,median_run_free_latency_p99_ns
+libc,fixed,1,64,5,580438,580438,17.000,26.000,38.000,16.000,31.000,37.000
+jemalloc,fixed,1,64,5,572876,572876,17.000,26.000,37.000,18.000,31.000,37.000
+hplf_locked,fixed,1,64,5,545250,545250,28.000,40.000,53.000,27.000,49.000,58.000
+hplf_cached_mutex,fixed,1,64,5,562959,562959,19.000,29.000,38.000,19.000,38.000,44.000
+hplf_cached_atomic,fixed,1,64,5,562795,562795,19.000,29.000,39.000,20.000,38.000,44.000
+libc,fixed,8,64,5,1661135,1661135,36.000,69.000,92.000,35.000,60.000,67.000
+jemalloc,fixed,8,64,5,1614519,1614519,36.000,72.000,95.000,39.000,63.000,71.000
+hplf_locked,fixed,8,64,5,224316,224316,670.000,12160.000,21536.000,746.000,12192.000,21312.000
+hplf_cached_mutex,fixed,8,64,5,1554460,1554460,49.000,88.000,109.000,58.000,78.000,91.000
+hplf_cached_atomic,fixed,8,64,5,1559777,1559777,48.000,90.000,110.000,59.000,79.000,92.000

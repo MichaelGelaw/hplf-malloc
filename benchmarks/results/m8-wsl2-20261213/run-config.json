@@ -1,0 +1,32 @@
+{
+  "commit": "0391974eafcfa7373fd5b9942b9a464b2e2f9120",
+  "seed": 20260912,
+  "repetitions": 5,
+  "warmup_seconds": 1.0,
+  "measured_seconds": 3.0,
+  "live_slots": 4096,
+  "burst_slots": 15000,
+  "core_threads": [
+    1,
+    2,
+    4,
+    8,
+    16
+  ],
+  "edge_threads": [
+    1,
+    8
+  ],
+  "latency_threads": [
+    1,
+    8
+  ],
+  "worker_counts": [
+    1,
+    8
+  ],
+  "worker_jobs": 100000,
+  "sample_every": 100,
+  "GLIBC_TUNABLES": "",
+  "MALLOC_CONF": ""
+}

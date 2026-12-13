@@ -1,0 +1,15 @@
+{
+  "schema": "hplf-analysis-v1",
+  "commit": "0391974eafcfa7373fd5b9942b9a464b2e2f9120",
+  "minimum_repetitions": 5,
+  "throughput_raw_rows": 850,
+  "latency_raw_rows": 50,
+  "worker_pool_raw_rows": 50,
+  "trim_raw_rows": 5,
+  "throughput_cells": 170,
+  "latency_cells": 10,
+  "worker_pool_cells": 10,
+  "trim_cells": 5,
+  "latency_summary_note": "median of per-run percentiles; not a pooled quantile",
+  "footprint_note": "whole-process /proc values, including benchmark harness"
+}
