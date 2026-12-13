@@ -1,8 +1,14 @@
 """Check synchronized diagnostic accounting against known traces and the timed harness."""
+import csv
 import json
+from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import run_telemetry as campaign
 
 LOCKED, MUTEX, ATOMIC, BENCH = sys.argv[1:5]
 del sys.argv[1:5]
@@ -71,6 +77,21 @@ class TelemetryTests(unittest.TestCase):
         for row in self.replay("large", 1, 100):
             self.assertGreater(row["unmaps"], 0)
             self.assertEqual(row["unmaps"] + row["small_requests"], 100)
+
+    def test_summary_rejects_incomplete_or_mismatched_runs(self):
+        rows = self.replay("fixed", 1, 100)
+        with patch.object(campaign, "cases", return_value=[("fixed", 1, 100, 100)]), \
+             patch.object(campaign, "SEED", 17):
+            lines = [json.dumps(rows[campaign.VARIANTS.index(v)] | {"repetition": rep})
+                     for v, *_, rep in campaign.plan()]
+            summary = list(csv.DictReader(campaign.summarize(lines).decode().splitlines()))
+            self.assertEqual(len(summary), 3)
+            self.assertEqual(summary[0]["median_cache_hit_pct"], "")
+            self.assertEqual(float(summary[1]["median_cache_hit_pct"]), 99)
+            for bad in (lines[:-1], lines + [lines[0]], [lines[1], *lines[1:]],
+                        [json.dumps(json.loads(lines[0]) | {"checksum": "0"}), *lines[1:]]):
+                with self.assertRaises(ValueError):
+                    campaign.summarize(bad)
 
     def test_timed_traces(self):
         for workload in ("random", "mixed", "handoff"):

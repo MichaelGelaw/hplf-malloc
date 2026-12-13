@@ -1,5 +1,6 @@
 # Raw benchmark manifests hash exact bytes; preserve LF on every platform.
 benchmarks/results/** text eol=lf
+benchmarks/results/**/source.tar.gz binary -eol
 
 # LF keeps shebangs valid. Git stores executable bits separately.
 *.sh text eol=lf
