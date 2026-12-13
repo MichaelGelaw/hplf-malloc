@@ -66,29 +66,25 @@ else
     mkdir -p "$result_dir"
 fi
 
-kernel=$(uname -r)
-architecture=$(uname -m)
-logical_cpus=$(getconf _NPROCESSORS_ONLN)
-page_size=$(getconf PAGESIZE)
-memory_bytes=$(awk '/^MemTotal:/ {print $2 * 1024}' /proc/meminfo)
-available_bytes=$(awk '/^MemAvailable:/ {print $2 * 1024}' /proc/meminfo)
-cpu_model=$(lscpu | awk -F: '/^Model name:/ {value=$2; sub(/^[[:space:]]+/, "", value); print value; exit}')
-physical_cores=$(lscpu | awk -F: '/^Core\(s\) per socket:/ {gsub(/[[:space:]]/, "", $2); cores=$2} /^Socket\(s\):/ {gsub(/[[:space:]]/, "", $2); sockets=$2} END {print cores * sockets}')
-threads_per_core=$(lscpu | awk -F: '/^Thread\(s\) per core:/ {gsub(/[[:space:]]/, "", $2); print $2}')
-numa_nodes=$(lscpu | awk -F: '/^NUMA node\(s\):/ {gsub(/[[:space:]]/, "", $2); print $2}')
-jemalloc_package=$(dpkg-query -W -f='${Version}' libjemalloc2 2>/dev/null || echo unknown)
-affinity=$(taskset -pc $$ 2>&1 | sed 's/"/\\"/g')
-governor=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo unavailable)
-load_average=$(cut -d' ' -f1-3 /proc/loadavg)
-c_flags=$(cmake -LA -N "$source_dir/build/release" |
-    awk -F= '/^CMAKE_C_FLAGS_RELEASE:STRING=/ {print substr($0, index($0, "=") + 1)}')
-glibc_tunables=${GLIBC_TUNABLES:-default}
-malloc_conf=${MALLOC_CONF:-default}
+declare -A completed_benchmarks=()
+declare -A completed_workers=()
+declare -A completed_trims=()
+# Command substitution propagates parse failures under set -e. Process
+# substitution would hide errors and accept a partial checkpoint.
+checkpoint=$(python3 "$source_dir/scripts/benchmark_checkpoint.py" \
+    "$result_dir" "$commit" "$resume" "$seed" "$repetitions" \
+    "$warmup_seconds" "$measured_seconds" "$live_slots" "$burst_slots" \
+    "$core_threads" "$edge_threads" "$latency_threads" "$worker_counts" \
+    "$worker_jobs" "$sample_every")
 
 if [[ $resume == false ]]; then
-    printf '%s\n' \
-        "{\"schema\":\"hplf-benchmark-environment-v2\",\"commit\":\"$commit\",\"dirty\":false,\"environment\":\"WSL2\",\"kernel\":\"$kernel\",\"architecture\":\"$architecture\",\"logical_cpus\":$logical_cpus,\"physical_cores\":$physical_cores,\"threads_per_core\":$threads_per_core,\"numa_nodes\":$numa_nodes,\"page_size\":$page_size,\"memory_bytes\":$memory_bytes,\"available_bytes\":$available_bytes,\"cpu_model\":\"$cpu_model\",\"compiler\":\"gcc-$(gcc -dumpfullversion)\",\"c_flags_release\":\"$c_flags\",\"build_type\":\"Release\",\"jemalloc_package\":\"$jemalloc_package\",\"glibc_tunables\":\"$glibc_tunables\",\"malloc_conf\":\"$malloc_conf\",\"hplf_tunables\":\"compile-time defaults\",\"affinity\":\"$affinity\",\"governor\":\"$governor\",\"load_average_start\":\"$load_average\",\"repetitions\":$repetitions,\"warmup_seconds\":$warmup_seconds,\"measured_seconds\":$measured_seconds,\"live_slots\":$live_slots,\"burst_slots\":$burst_slots,\"sample_every\":$sample_every}" \
-        > "$result_dir/environment.json"
+    host=$(python3 "$source_dir/scripts/benchmark_environment.py" "$result_dir" "$commit" false)
+    # Preserve the measured sources even if the originating history is unavailable.
+    # Keep previous campaigns and all untracked local files out of the archive.
+    git -C "$source_dir" archive --format=tar.gz --output="$result_dir/source.tar.gz" \
+        "$commit" -- CMakeLists.txt CMakePresets.json LICENSE README.md \
+        src include support examples scripts tests benchmarks/CMakeLists.txt \
+        benchmarks/adapters 'benchmarks/*.c' 'benchmarks/*.h'
 
     cat > "$result_dir/command.txt" <<EOF
 Command: scripts/run_m6_benchmarks.sh $1
@@ -102,20 +98,10 @@ Worker pool: $worker_jobs jobs at workers [$worker_counts], queue capacity 64
 Durations: ${warmup_seconds}s warmup + ${measured_seconds}s measured, $repetitions repetitions
 Order: five-variant rotation changes the first allocator each repetition
 Timing rows: explicit --no-trim; one separate random/8-thread trim probe per allocator
-Timing environment: WSL2; do not generalize as native-Linux performance
+Timing environment: $host (see environment.json)
 EOF
 fi
 
-declare -A completed_benchmarks=()
-declare -A completed_workers=()
-declare -A completed_trims=()
-# Command substitution propagates parse failures under set -e. Process
-# substitution would hide errors and accept a partial checkpoint.
-checkpoint=$(python3 "$source_dir/scripts/benchmark_checkpoint.py" \
-    "$result_dir" "$commit" "$resume" "$seed" "$repetitions" \
-    "$warmup_seconds" "$measured_seconds" "$live_slots" "$burst_slots" \
-    "$core_threads" "$edge_threads" "$latency_threads" "$worker_counts" \
-    "$worker_jobs" "$sample_every")
 while IFS=$'\t' read -r kind key; do
     case "$kind" in
         throughput|latency) completed_benchmarks["$key"]=1 ;;
@@ -232,7 +218,7 @@ if command -v perf >/dev/null 2>&1; then
     printf '\nperf_exit_status=%d\n' "$profile_status" >> "$result_dir/profile.txt"
 else
     printf '%s\n' \
-        "perf is unavailable in this WSL2 environment; no hardware-counter or sampled profile was recorded." \
+        "perf is unavailable on this host; no hardware-counter or sampled profile was recorded." \
         > "$result_dir/profile.txt"
 fi
 
@@ -240,7 +226,7 @@ python3 "$source_dir/scripts/analyze_results.py" \
     "$result_dir" --minimum-repetitions "$repetitions"
 (
     cd "$result_dir"
-    sha256sum environment.json command.txt run-config.json throughput.jsonl latency.jsonl \
+    sha256sum environment.json command.txt run-config.json source.tar.gz throughput.jsonl latency.jsonl \
         worker_pool.jsonl trim.jsonl profile.txt analysis.json *_summary.csv *.svg \
         > SHA256SUMS
 )

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import sys
 
-from analyze_results import (fail, read_json, read_jsonl,
+from analyze_results import (campaign_status, validate_campaign, fail, read_json, read_jsonl,
                              validate_benchmarks, validate_workers)
 
 FIELDS = ("seed", "repetitions", "warmup_seconds", "measured_seconds",
@@ -31,8 +31,10 @@ def configuration(commit: str, values: list[str]) -> dict:
                     fail(f"invalid thread list: {field}")
             elif field in ("warmup_seconds", "measured_seconds"):
                 parsed = float(value)
-                if not math.isfinite(parsed) or not 0 < parsed <= 3600:
+                if not math.isfinite(parsed) or not 1e-9 <= parsed <= 3600:
                     fail(f"invalid duration: {field}")
+                # Match the benchmark driver's conversion to whole nanoseconds.
+                parsed = int(parsed * 1_000_000_000) / 1_000_000_000
             else:
                 if not value.isascii() or not value.isdecimal():
                     fail(f"invalid unsigned integer: {field}")
@@ -53,8 +55,7 @@ def configuration(commit: str, values: list[str]) -> dict:
 
 def completed_rows(directory: Path, config: dict) -> list[tuple[str, str]]:
     completed = []
-    status = ("measurement" if config["warmup_seconds"] >= 1 and
-              config["measured_seconds"] >= 3 else "smoke")
+    status = campaign_status(config)
     for kind in ("throughput", "latency", "trim", "worker_pool"):
         path = directory / f"{kind}.jsonl"
         if not path.exists() or path.stat().st_size == 0:
@@ -65,47 +66,16 @@ def completed_rows(directory: Path, config: dict) -> list[tuple[str, str]]:
         else:
             validate_benchmarks(path, rows, config["commit"], status, 1,
                                 kind == "latency", kind == "trim")
+        validate_campaign(kind, rows, config, complete=False)
         for row in rows:
-            if row["seed"] != config["seed"]:
-                fail(f"{path}: seed differs from campaign")
-            if not 1 <= row["repetition"] <= config["repetitions"]:
-                fail(f"{path}: repetition outside campaign")
             if kind == "worker_pool":
-                if (row["jobs_requested"] != config["worker_jobs"] or
-                        row["workers_requested"] not in config["worker_counts"] or
-                        row["queue_capacity"] != 64):
-                    fail(f"{path}: worker parameters differ from campaign")
                 key = (row["allocator"].removeprefix("hplf_"),
                        row["workers_requested"], row["repetition"])
             else:
-                if (row["warmup_seconds"] != config["warmup_seconds"] or
-                        row["duration_seconds"] != config["measured_seconds"]):
-                    fail(f"{path}: durations differ from campaign")
-                workload, threads = row["workload"], row["threads"]
-                size, samples = row["fixed_size_bytes"], row["sample_every"]
-                slots = config["burst_slots"] if workload == "burst" else config["live_slots"]
-                if row["live_slots"] != slots:
-                    fail(f"{path}: live-slot count differs from campaign")
-                if kind == "trim":
-                    allowed = (workload == "random" and threads == 8 and
-                               size == 64 and samples == 0 and row["repetition"] == 1)
-                elif kind == "latency":
-                    allowed = (workload == "fixed" and size == 64 and
-                               threads in config["latency_threads"] and
-                               samples == config["sample_every"])
-                else:
-                    allowed = samples == 0 and (
-                        (workload in ("fixed", "random", "mixed", "handoff") and
-                         size == 64 and threads in config["core_threads"]) or
-                        (workload == "fixed" and size in (16, 4096) and
-                         threads in config["edge_threads"]) or
-                        (workload in ("burst", "large", "ring", "churn", "queue") and
-                         size == 64 and threads in config["edge_threads"]))
-                if not allowed:
-                    fail(f"{path}: cell is outside the saved campaign")
                 variant = row["variant"].removeprefix("hplf_")
                 key = ((variant,) if kind == "trim" else
-                       (variant, workload, threads, row["repetition"], size, samples))
+                       (variant, row["workload"], row["threads"], row["repetition"],
+                        row["fixed_size_bytes"], row["sample_every"]))
             completed.append((kind, ":".join(map(str, key))))
     return completed
 

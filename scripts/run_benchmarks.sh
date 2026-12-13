@@ -40,23 +40,7 @@ else
     dirty=true
 fi
 mkdir -p "$result_dir"
-kernel=$(uname -r)
-architecture=$(uname -m)
-logical_cpus=$(getconf _NPROCESSORS_ONLN)
-page_size=$(getconf PAGESIZE)
-memory_bytes=$(awk '/^MemTotal:/ {print $2 * 1024}' /proc/meminfo)
-cpu_model=$(lscpu | awk -F: '/^Model name:/ && !found {value=$2; sub(/^[[:space:]]+/, "", value); print value; found=1}')
-if [[ "$kernel" == *microsoft* || "$kernel" == *Microsoft* ]]; then
-    virtualized=true
-    environment_name=WSL2
-else
-    virtualized=false
-    environment_name=Linux
-fi
-
-printf '%s\n' \
-    "{\"schema\":\"hplf-benchmark-environment-v1\",\"commit\":\"$commit\",\"dirty\":$dirty,\"environment\":\"$environment_name\",\"kernel\":\"$kernel\",\"architecture\":\"$architecture\",\"logical_cpus\":$logical_cpus,\"page_size\":$page_size,\"memory_bytes\":$memory_bytes,\"cpu_model\":\"$cpu_model\",\"compiler\":\"gcc-$(gcc -dumpfullversion)\",\"build_type\":\"Release\"}" \
-    > "$result_dir/environment.json"
+python3 "$source_dir/scripts/benchmark_environment.py" "$result_dir" "$commit" "$dirty" >/dev/null
 
 printf '%s\n' \
     "Command: scripts/run_benchmarks.sh $experiment_id" \

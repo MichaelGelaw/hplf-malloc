@@ -9,6 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import analyze_results as analysis
 import analyze_m6_optimization as optimization
+import benchmark_environment as environment
+import benchmark_checkpoint as checkpoint
 
 
 class AnalysisTests(unittest.TestCase):
@@ -31,6 +33,35 @@ class AnalysisTests(unittest.TestCase):
         analysis.validate_workers(Path("workers"), self.workers, self.commit, 5)
         analysis.validate_benchmarks(Path("trim"), self.trim, self.commit,
                                      "measurement", 1, False, True)
+
+    def test_missing_cells_allowed_only_on_resume(self):
+        config = analysis.campaign_config(
+            self.directory, analysis.read_json(self.directory / "environment.json"))
+        for kind, rows in (("throughput", self.rows), ("latency", self.latency),
+                           ("trim", self.trim), ("worker_pool", self.workers)):
+            with self.subTest(kind=kind):
+                analysis.validate_campaign(kind, rows, config, complete=True)
+                field = "allocator" if kind == "worker_pool" else "variant"
+                partial = [row for row in rows if row[field] != "hplf_cached_atomic"]
+                analysis.validate_campaign(kind, partial, config, complete=False)
+                with self.assertRaises(SystemExit):
+                    analysis.validate_campaign(kind, partial, config, complete=True)
+                with self.assertRaises(SystemExit):
+                    analysis.validate_campaign(kind, rows[:-1], config, complete=True)
+
+    def test_custom_smoke_matrix(self):
+        config = checkpoint.configuration(self.commit, [
+            "0", "1", "0.01", "0.02", "32", "32", "1", "1", "1", "1", "100", "10"])
+        self.assertEqual(analysis.campaign_status(config), "smoke")
+        self.assertEqual(len(analysis.campaign_cells("throughput", config)), 55)
+        self.assertEqual(len(analysis.campaign_cells("latency", config)), 5)
+        config.update(warmup_seconds=1, measured_seconds=3)
+        self.assertEqual(analysis.campaign_status(config), "measurement")
+
+    def test_host_detection(self):
+        self.assertEqual(environment.host_name("6.8.0-generic"), "Linux")
+        self.assertEqual(environment.host_name("4.4.0-Microsoft"), "WSL")
+        self.assertEqual(environment.host_name("6.6.87.2-microsoft-standard-WSL2"), "WSL2")
 
     def test_bad_benchmark_fields(self):
         mutations = {

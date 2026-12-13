@@ -199,6 +199,14 @@ def validate_benchmarks(path: Path, rows: list[dict], commit: str,
             ):
                 require_integer(row, field, source, 1)
             require_integer(row, "sample_count", source, 1)
+            if row.get("latency_method") == "histogram-512-v1":
+                if row["allocation_sample_count"] != row["free_sample_count"]:
+                    fail(f"{source}: unequal sample pair counts")
+                # Each worker may end with fewer than one interval left over.
+                remaining = (row["completed_operations"] -
+                             row["allocation_sample_count"] * row["sample_every"])
+                if not 0 <= remaining <= row["threads"] * (row["sample_every"] - 1):
+                    fail(f"{source}: samples do not span the operation count")
             if row["sample_count"] != (
                     row["allocation_sample_count"] + row["free_sample_count"]):
                 fail(f"{source}: sample counts do not sum")
@@ -287,6 +295,97 @@ def validate_workers(path: Path, rows: list[dict], commit: str,
     for key, values in checksums.items():
         if len(values) != 1:
             fail(f"{path}: allocators processed different worker input for {key}")
+
+
+def campaign_status(config: dict) -> str:
+    if config["warmup_seconds"] >= 1 and config["measured_seconds"] >= 3:
+        return "measurement"
+    return "smoke"
+
+
+def campaign_config(directory: Path, environment: dict) -> dict:
+    path = directory / "run-config.json"
+    fields = ("commit", "warmup_seconds", "measured_seconds", "repetitions",
+              "live_slots", "burst_slots", "sample_every")
+    require(environment, list(fields), str(directory / "environment.json"))
+    if path.exists():
+        config = read_json(path)
+        if any(config.get(k) != environment[k] for k in fields):
+            fail(f"{path}: environment and campaign disagree")
+    else:
+        # The archived M6.1 campaign predates run-config.json. Its matrix is
+        # recorded in command.txt. Never infer missing groups from observed rows.
+        config = dict(environment, core_threads=[1, 2, 4, 8, 16],
+                      edge_threads=[1, 8], latency_threads=[1, 8],
+                      worker_counts=[1, 8], worker_jobs=100000, seed=20260912)
+    for name in ("core_threads", "edge_threads", "latency_threads", "worker_counts"):
+        values = config.get(name)
+        if (not isinstance(values, list) or not values or
+                any(type(n) is not int or not 1 <= n <= 64 for n in values) or
+                len(values) != len(set(values))):
+            fail(f"{path}: invalid {name}")
+    for name in ("repetitions", "worker_jobs", "live_slots", "burst_slots", "sample_every"):
+        require_integer(config, name, str(path), 1)
+    require_integer(config, "seed", str(path))
+    for name in ("warmup_seconds", "measured_seconds"):
+        value = config[name]
+        if type(value) not in (int, float) or not 0 < value <= 3600:
+            fail(f"{path}: invalid {name}")
+    return config
+
+
+def campaign_cells(kind: str, config: dict) -> set[tuple]:
+    if kind == "worker_pool":
+        cells = {(workers, config["worker_jobs"], 64)
+                 for workers in config["worker_counts"]}
+    elif kind == "trim":
+        cells = {("random", 8, 64, 0)}
+    elif kind == "latency":
+        cells = {("fixed", threads, 64, config["sample_every"])
+                 for threads in config["latency_threads"]}
+    elif kind == "throughput":
+        cells = {(workload, threads, 64, 0)
+                 for threads in config["core_threads"]
+                 for workload in ("fixed", "random", "mixed", "handoff")}
+        for threads in config["edge_threads"]:
+            cells.update(("fixed", threads, size, 0) for size in (16, 4096))
+            cells.update((workload, threads, 64, 0)
+                         for workload in ("burst", "large", "ring", "churn", "queue"))
+    else:
+        fail(f"unknown campaign file: {kind}")
+    return {(variant, *cell) for variant in VARIANT_ORDER for cell in cells}
+
+
+def validate_campaign(kind: str, rows: list[dict], config: dict,
+                      *, complete: bool) -> None:
+    """Check the planned matrix. Only resume may accept unfinished cells."""
+    cells = campaign_cells(kind, config)
+    repetitions = 1 if kind == "trim" else config["repetitions"]
+    seen = defaultdict(set)
+    for row in rows:
+        if row["seed"] != config["seed"]:
+            fail(f"{kind}: seed differs from campaign")
+        if kind == "worker_pool":
+            key = (row["allocator"], row["workers_requested"],
+                   row["jobs_requested"], row["queue_capacity"])
+        else:
+            slots = "burst_slots" if row["workload"] == "burst" else "live_slots"
+            if (row["live_slots"] != config[slots] or
+                    row["warmup_seconds"] != config["warmup_seconds"] or
+                    row["duration_seconds"] != config["measured_seconds"]):
+                fail(f"{kind}: slot count or duration differs from campaign")
+            key = (row["variant"], row["workload"], row["threads"],
+                   row["fixed_size_bytes"], row["sample_every"])
+        repetition = row["repetition"]
+        if key not in cells or not 1 <= repetition <= repetitions:
+            fail(f"{kind}: cell {key} or repetition outside campaign")
+        if repetition in seen[key]:
+            fail(f"{kind}: duplicate repetition {repetition} for {key}")
+        seen[key].add(repetition)
+    if complete:
+        for key in sorted(cells):
+            if len(seen[key]) != repetitions:
+                fail(f"{kind}: expected {repetitions} runs for {key}, found {len(seen[key])}")
 
 
 def median(values: list[float]) -> float:
@@ -505,8 +604,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("result_directory", type=Path)
     parser.add_argument("--minimum-repetitions", type=int, default=5)
-    parser.add_argument("--expected-status", choices=("measurement", "smoke"),
-                        default="measurement")
+    parser.add_argument("--expected-status", choices=("measurement", "smoke"))
     args = parser.parse_args()
     if args.minimum_repetitions <= 0:
         fail("minimum repetitions must be positive")
@@ -518,19 +616,27 @@ def main() -> None:
         fail("unexpected environment schema")
     if environment["dirty"] is not False:
         fail("environment dirty flag must be false")
+    config = campaign_config(directory, environment)
+    expected_status = campaign_status(config)
+    if args.expected_status is not None and args.expected_status != expected_status:
+        fail("requested status disagrees with campaign durations")
     commit = environment["commit"]
     throughput = read_jsonl(directory / "throughput.jsonl")
     latency = read_jsonl(directory / "latency.jsonl")
     workers = read_jsonl(directory / "worker_pool.jsonl")
     trim = read_jsonl(directory / "trim.jsonl")
     validate_benchmarks(directory / "throughput.jsonl", throughput, commit,
-                        args.expected_status, args.minimum_repetitions, False)
+                        expected_status, args.minimum_repetitions, False)
     validate_benchmarks(directory / "latency.jsonl", latency, commit,
-                        args.expected_status, args.minimum_repetitions, True)
+                        expected_status, args.minimum_repetitions, True)
     validate_benchmarks(directory / "trim.jsonl", trim, commit,
-                        args.expected_status, 1, False, True)
+                        expected_status, 1, False, True)
     validate_workers(directory / "worker_pool.jsonl", workers, commit,
                      args.minimum_repetitions)
+
+    for kind, rows in (("throughput", throughput), ("latency", latency),
+                       ("trim", trim), ("worker_pool", workers)):
+        validate_campaign(kind, rows, config, complete=True)
 
     throughput_summary = summarize_throughput(throughput)
     latency_summary = summarize_latency(latency)
