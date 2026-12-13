@@ -16,7 +16,10 @@ growth, cache lifecycle, and reclamation can block.
 
 ## Build and test
 
-The project requires Linux, CMake 3.25 or newer, a C11 compiler, and pthreads.
+The default presets target 64-bit Linux with glibc, pthreads and always-lock-free
+pointer atomics. Install CMake 3.25 or newer, Ninja, GCC (Clang for
+`debug-clang`), Python 3.10 or newer, Bash, binutils and standard GNU shell
+utilities. The benchmark scripts also use Git and the Linux `/proc` filesystem.
 
 ```sh
 cmake --preset release
@@ -64,8 +67,10 @@ The public functions are `hplf_malloc`, `hplf_free`, `hplf_calloc`,
 null-pointer, overflow, failure-preservation, and `errno` behavior is documented
 in [the public header](include/hplf/allocator.h).
 
-`hplf_trim_quiescent` is not concurrent reclamation. The application must stop
-all allocator activity and flush every participating thread before calling it.
+Each participating thread must flush its cache and stop allocator activity or
+exit before the coordinator calls `hplf_trim_quiescent`. The coordinator must
+also flush its own cache. Trim releases fully free slabs and retries failed
+large-allocation and thread-descriptor unmaps once per call.
 
 ## Design at a glance
 
@@ -85,7 +90,8 @@ limits, validation, benchmark results, and known limitations.
 
 ## Measured results
 
-Before the slot-byte accounting correction, on one 8-logical-CPU WSL2 laptop, five-run Release measurements found the cached
+Historical five-run Release measurements on one 8-logical-CPU WSL2 laptop
+predate the slot-byte accounting and batch traversal changes. They found the cached
 atomic variant at 11.21 million fixed 64-byte operations/s with eight threads
 (95.4% of glibc), but only 0.77 million calls/s on random-small allocation
 (6.94% of glibc). This is a workload-specific research result, not a claim that
@@ -96,6 +102,10 @@ seconds for the mutex variant and from 545.879 to 0.393 seconds for the atomic
 variant in the recorded random/8-thread probe. The public raw data, environment,
 commands, checksums, summaries, and charts are under
 [`benchmarks/results`](benchmarks/results/).
+
+The historical source revisions are absent from this repository's Git history.
+The [engineering report](docs/engineering-report.md) covers the limits of the
+recorded latency samples and how new runs preserve their sources.
 
 ## Scope and limitations
 

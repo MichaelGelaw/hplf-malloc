@@ -59,8 +59,15 @@ per-thread starvation bound.
 
 That statement does not make the allocator lock-free. TLS initialization and
 destruction, mutex comparison transfers, slab registry work, mappings, allocation
-growth, large allocation/free, and trim may block. A detached whole list can also
-require an unbounded-by-constant traversal.
+growth, large allocation/free, and trim may block.
+
+Both cached backends store a private batch's tail and count in its first free
+block before publishing it. The tail pointer shares space with the large
+mapping metadata, and the count occupies the live requested-size field.
+After detachment, the owner visits one head per published batch to recover
+the total count and final tail. It follows individual links to split the refill
+prefix, then republishes the remainder as one batch. An accumulation of
+single-block publications can still require a linear traversal.
 
 ## Quiescent reclamation
 
@@ -75,7 +82,10 @@ Trim detaches each free list, partitions blocks into temporary per-slab chains,
 and walks the slab registry. It releases a slab only when the detached population
 accounts for every slot. Partial slabs are restored. If `munmap` fails, registry
 and free-list ownership is restored and the bytes are not reported as reclaimed.
-No allocator-recursive scratch allocation is used.
+Large blocks and flushed thread descriptors whose unmap fails hold their own
+retry records. The next quiescent trim detaches those records and retries each
+once. A repeated failure stays pending. The byte count includes all successful
+unmaps during that call. No allocator-recursive scratch allocation is used.
 
 ## Validation
 
@@ -86,13 +96,13 @@ interleavings; quiescent full, partial, worker, stale-head, and rollback scenari
 stress; installation; shared-library use; benchmark schemas; and the worker-pool
 consumer.
 
-At the audited source boundary, an exact clean export passed 83 of 83 Release
-CTest cases. The same production source also passed 83 of 83 with GCC Debug,
-Clang Debug, ASan/UBSan, and TSan before later CI/evidence-only corrections.
-A prior feature-freeze stress gate completed 150 million Release operations:
-three variants, ten seeds, and 1/2/4/8/16 threads. Reduced ASan/UBSan and TSan
-matrices each completed 1.8 million operations. These results test exercised
-schedules; they do not prove the absence of all concurrency defects.
+A clean Linux export of revision `7f50ba3` passed all 97 CTest cases under
+GCC Release, GCC Debug, Clang Debug, ASan/UBSan and TSan on x86-64 WSL2.
+The Release build with jemalloc enabled passed 99 of 99. The stress matrix
+completed 150 million Release operations across three variants, ten seeds
+and 1/2/4/8/16 threads. Reduced ASan/UBSan and TSan matrices each completed
+1.8 million operations with two seeds and 1/4/16 threads. These results cover
+the exercised schedules. Other interleavings may still expose defects.
 
 Installed static and shared clients produced the same integration checksum,
 `3834029160418063669`, and each trim reclaimed 196,608 bytes. The installed shared
@@ -109,9 +119,9 @@ a three-second measurement, rotating allocator order, and fixed replay inputs.
 Core scaling covered 1/2/4/8/16 threads; 16 was oversubscribed. RSS figures are
 whole-process observations including the harness.
 
-The recorded campaigns predate the correction that counts prefix and padding
-toward the cache byte cap. Their raw data remains evidence for those source
-revisions; the corrected cache policy has not been rebenchmarked.
+The recorded campaigns predate the cache byte accounting correction, batch
+traversal changes and full-window latency histograms. The following figures
+describe those historical revisions.
 
 Selected eight-thread medians:
 
@@ -121,6 +131,19 @@ Selected eight-thread medians:
 | Random-small calls/s | 11.02 M | 10.98 M | 2.73 M | 0.85 M | 0.77 M |
 | Fixed allocation p99 | 67 ns | 69 ns | 20,078 ns | 76 ns | 76 ns |
 | Fixed free p99 | 69 ns | 71 ns | 19,689 ns | 87 ns | 87 ns |
+
+The historical sampler stopped after each worker filled its share of 100,000
+sample pairs. In the full campaign 45 of 50 latency runs reached the cap.
+At eight threads the libc and cached runs sampled roughly the first 29–31%
+of operations in aggregate, while the locked runs sampled throughout.
+The historical p99 comparisons therefore cover different parts of each run.
+
+Current sampled fixed-size runs time every scheduled pair through the end of
+measurement. The harness resets per-worker histograms after warmup and pools
+the bins after joining. The JSON field `latency_method` identifies
+`histogram-512-v1`. Values below 1,024 ns are exact. Above that threshold
+each doubling has 512 bins, and the reported nearest-rank percentile uses
+the bin's lower bound with less than 0.2% rounding error.
 
 The cached fixed-size fast path reached 94.2%–95.4% of glibc at 64 bytes and was
 slightly above glibc in the narrow 4096-byte fixed test. It did not generalize:
@@ -151,6 +174,20 @@ Reproduction inputs and outputs are committed in:
 Each directory includes the exact command, environment, raw JSONL, summaries,
 and SHA-256 manifest. `scripts/analyze_results.py` and
 `scripts/analyze_m6_optimization.py` regenerate and validate the derived data.
+
+The historical commit IDs in the M3 and M6 environments are absent from the
+current Git history. The raw data supports recomputing summaries. Rebuilding
+the original binaries requires separate copies of those source revisions.
+
+For a new comparison, run `scripts/run_m6_benchmarks.sh <experiment-id>` in
+a clean checkout with jemalloc installed. Add `--resume` to continue with the
+same settings. The runner records the host, saves a compressed Git archive of
+the build inputs in `source.tar.gz`, and checksums it alongside the results.
+The archive excludes prior campaign data. The analyzer uses `run-config.json`
+to check every expected variant, workload, thread count and repetition.
+Resume permits unfinished groups. Final analysis requires the complete matrix.
+Runs with less than one second of warmup or three seconds of measurement are
+classified as smoke tests.
 
 ## Supported use and known limits
 
