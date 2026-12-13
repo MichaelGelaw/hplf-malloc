@@ -20,7 +20,14 @@ SEED = 20260912
 FILES = ("environment.json", "source.tar.gz", "telemetry.jsonl", "telemetry_summary.csv")
 
 
-def cases():
+def cases(growth=False):
+    if growth:
+        # End on even multiples of the same 4096-entry trace. Check the live
+        # set independently of each longer run's cumulative payload checksum.
+        for threads in (1, 8):
+            for steps in (65536, 262144, 524288):
+                yield "random", threads, steps, 4096
+        return
     for workload in ("fixed", "random", "mixed", "handoff"):
         for threads in (1, 2, 4, 8, 16):
             yield workload, threads, 65536, 4096
@@ -30,8 +37,8 @@ def cases():
         yield "large", threads, 4096, 4096
 
 
-def plan():
-    for workload, threads, steps, slots in cases():
+def plan(growth=False):
+    for workload, threads, steps, slots in cases(growth):
         for repetition in range(REPETITIONS):
             for index in range(len(VARIANTS)):
                 variant = VARIANTS[(index + repetition) % len(VARIANTS)]
@@ -56,10 +63,11 @@ def metrics(row):
     }
 
 
-def summarize(lines):
+def summarize(lines, growth=False):
     groups = defaultdict(list)
     fingerprints = {}
-    for line, spec in zip(lines, plan(), strict=True):
+    endpoints = {}
+    for line, spec in zip(lines, plan(growth), strict=True):
         row = json.loads(line)
         variant, workload, threads, steps, slots, repetition = spec
         sources = max(1, threads // 2) if workload == "handoff" else threads
@@ -80,9 +88,13 @@ def summarize(lines):
                 raise ValueError(f"{spec}: unexpected {field}={row[field]}")
         fingerprint = tuple(row[key] for key in ("trace_checksum", "checksum", "operations",
                             "live_blocks", "requested_bytes", "live_capacity", "small_requests"))
-        if fingerprints.setdefault((workload, threads), fingerprint) != fingerprint:
+        if fingerprints.setdefault((workload, threads, steps), fingerprint) != fingerprint:
             raise ValueError(f"{spec}: inconsistent trace, payload or live set")
-        groups[workload, threads, row["variant"]].append(row | metrics(row))
+        endpoint = tuple(row[key] for key in ("trace_checksum", "live_blocks",
+                                              "requested_bytes", "live_capacity"))
+        if endpoints.setdefault((workload, threads), endpoint) != endpoint:
+            raise ValueError(f"{spec}: live totals changed across step counts")
+        groups[workload, threads, row["variant"], steps].append(row | metrics(row))
 
     output = io.StringIO()
     writer = csv.writer(output, lineterminator="\n")
@@ -91,12 +103,13 @@ def summarize(lines):
     columns = [key for key in next(iter(groups.values()))[0] if key not in labels]
     writer.writerow(["workload", "threads", "variant", "runs", "steps", "live_slots",
                      *["median_" + key for key in columns]])
-    for key, rows in groups.items():
+    for (workload, threads, variant, steps), rows in groups.items():
         values = []
         for column in columns:
             samples = [row[column] for row in rows if row[column] is not None]
             values.append(round(median(samples), 5) if samples else "")
-        writer.writerow([*key, len(rows), rows[0]["steps"], rows[0]["live_slots"], *values])
+        writer.writerow([workload, threads, variant, len(rows), steps, rows[0]["live_slots"],
+                         *values])
     return output.getvalue().encode()
 
 
@@ -105,7 +118,7 @@ def manifest(directory):
                    for name in FILES).encode()
 
 
-def collect(directory):
+def collect(directory, growth):
     if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
         raise SystemExit("Run in a clean checkout with no untracked inputs.")
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
@@ -122,25 +135,29 @@ def collect(directory):
                         "benchmarks/CMakeLists.txt", "benchmarks/adapters",
                         "benchmarks/*.c", "benchmarks/*.h"], cwd=ROOT, check=True)
         env = metadata(commit, False, None)
-        env.update(telemetry=True, seed=SEED, repetitions=REPETITIONS,
-                   command="python3 scripts/run_telemetry.py " + directory.name)
+        env.update(telemetry=True, seed=SEED, repetitions=REPETITIONS, growth=growth,
+                   command="python3 scripts/run_telemetry.py " + directory.name
+                           + (" --growth" if growth else ""))
         (directory / "environment.json").write_text(json.dumps(env) + "\n", encoding="utf-8")
         with (directory / "telemetry.jsonl").open("w", encoding="utf-8") as output:
-            for variant, workload, threads, steps, slots, repetition in plan():
+            for variant, workload, threads, steps, slots, repetition in plan(growth):
                 binary = Path(build) / "benchmarks" / ("hplf_diagnose_" + variant)
                 args = [binary, workload, str(threads), str(steps), str(slots), str(SEED)]
                 row = json.loads(subprocess.check_output(args, timeout=120))
                 row["repetition"] = repetition
                 print(json.dumps(row, separators=(",", ":")), file=output, flush=True)
     with (directory / "telemetry.jsonl").open(encoding="utf-8") as raw:
-        (directory / "telemetry_summary.csv").write_bytes(summarize(raw))
+        (directory / "telemetry_summary.csv").write_bytes(summarize(raw, growth))
     (directory / "SHA256SUMS").write_bytes(manifest(directory))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("experiment")
-    parser.add_argument("--verify", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify", action="store_true")
+    mode.add_argument("--growth", action="store_true",
+                      help="repeat the random trace at three increasing step counts")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", args.experiment):
         parser.error("invalid experiment ID")
@@ -148,13 +165,14 @@ def main():
     if not args.verify:
         if directory.exists():
             parser.error("result directory already exists")
-        collect(directory)
+        collect(directory, args.growth)
     if (directory / "SHA256SUMS").read_bytes() != manifest(directory):
         raise SystemExit("telemetry manifest mismatch")
+    growth = json.loads((directory / "environment.json").read_bytes()).get("growth", False)
     with (directory / "telemetry.jsonl").open(encoding="utf-8") as raw:
-        if (directory / "telemetry_summary.csv").read_bytes() != summarize(raw):
+        if (directory / "telemetry_summary.csv").read_bytes() != summarize(raw, growth):
             raise SystemExit("telemetry summary mismatch")
-    print(f"Verified {len(list(plan()))} replays in {args.experiment}")
+    print(f"Verified {len(list(plan(growth)))} replays in {args.experiment}")
 
 
 if __name__ == "__main__":

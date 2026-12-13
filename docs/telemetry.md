@@ -53,6 +53,13 @@ identities and regenerated CSV. The CSV reports medians of per-run measurements.
 An undefined ratio has an empty cell. Medians of different columns need not add
 up to the median of the total.
 
+To check retention as the same random trace repeats, run
+`python3 scripts/run_telemetry.py my-growth --growth`. This collects 90
+separate processes at 1 and 8 threads using 65,536, 262,144 and 524,288 steps
+per worker. The verifier requires matching trace checksums, live block counts,
+requested bytes and live capacity across the three budgets at each thread
+count. Use `--verify` alone to verify either campaign.
+
 ## Read the counters
 
 1. **Before flushing**, workers save thread-local event counts and the amount

@@ -107,6 +107,18 @@ class TelemetryTests(unittest.TestCase):
                     else:
                         self.assertGreater(row["live_blocks"], 0)
 
+    def test_growth_probe(self):
+        with patch.object(campaign, "cases", return_value=[("random", 1, n, 100)
+                                                          for n in (8192, 16384)]), \
+             patch.object(campaign, "SEED", 17), patch.object(campaign, "REPETITIONS", 1):
+            rows = self.replay("random", 1, 8192) + self.replay("random", 1, 16384)
+            lines = [json.dumps(row | {"repetition": 1}) for row in rows]
+            summary = list(csv.DictReader(campaign.summarize(lines, True).decode().splitlines()))
+            self.assertEqual(len(summary), 6)
+            lines[-3] = json.dumps(json.loads(lines[-3]) | {"live_blocks": 0})
+            with self.assertRaisesRegex(ValueError, "live totals changed"):
+                campaign.summarize(lines, True)
+
     def test_bad_arguments(self):
         for field, value in enumerate(("queue", "65", "0", "-1", "9x")):
             args = [LOCKED, "fixed", "1", "1", "1", "1"]
