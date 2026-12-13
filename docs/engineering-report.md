@@ -112,6 +112,13 @@ claimed for the local commits described here.
 
 ## Performance methodology and results
 
+The [December 2026 comparison](benchmark-2026-12-13.md) includes the current
+cache accounting, transfer batches and full-window latency histograms. The
+[diagnostic replay guide](telemetry.md) describes the separate instrumented
+targets and the retention experiment.
+
+### Historical campaigns
+
 The comparative campaign ran on Ubuntu 26.04 under WSL2, an Intel i7-1165G7 with
 4 physical/8 logical CPUs, GCC 15.2 Release (`-O3 -DNDEBUG`), glibc 2.43, and
 jemalloc 5.3.0. Each timing cell used five processes/runs, a one-second warmup,
@@ -119,7 +126,7 @@ a three-second measurement, rotating allocator order, and fixed replay inputs.
 Core scaling covered 1/2/4/8/16 threads; 16 was oversubscribed. RSS figures are
 whole-process observations including the harness.
 
-The recorded campaigns predate the cache byte accounting correction, batch
+The September campaigns predate the cache byte accounting correction, batch
 traversal changes and full-window latency histograms. The following figures
 describe those historical revisions.
 

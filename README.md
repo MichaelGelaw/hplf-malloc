@@ -94,6 +94,16 @@ limits, validation, benchmark results, and known limitations.
 
 ## Measured results
 
+The [December 2026 comparison](docs/benchmark-2026-12-13.md) covers five
+allocators on one eight-logical-CPU WSL2 host. At eight threads, cached atomic
+reached 10.50 million 64-byte pairs/s (96% of glibc) and 3.30 million random
+calls/s (33% of glibc). Median peak process memory on random allocation reached
+2,464 MiB for cached atomic and 41 MiB for locked HPLF. The
+[retention probe](docs/telemetry.md#retention-under-repeated-work) shows how
+empty slab mappings accumulate with repeated work.
+
+### Earlier measurements
+
 Historical five-run Release measurements on one 8-logical-CPU WSL2 laptop
 predate the slot-byte accounting and batch traversal changes. They found the cached
 atomic variant at 11.21 million fixed 64-byte operations/s with eight threads
