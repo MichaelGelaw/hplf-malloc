@@ -22,6 +22,8 @@ struct hplf_block {
     union {
         struct {
             struct hplf_slab *slab;
+            /* Only meaningful at the head of a published batch. */
+            struct hplf_block *batch_tail;
         } small;
         struct {
             void *base;
@@ -29,7 +31,10 @@ struct hplf_block {
         } large;
     } owner;
     struct hplf_block *next_free;
-    size_t requested_size;
+    union {
+        size_t requested_size;
+        size_t batch_count;
+    };
     size_t capacity;
     enum hplf_block_kind kind;
 };

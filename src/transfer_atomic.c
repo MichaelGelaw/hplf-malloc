@@ -50,6 +50,7 @@ void hplf_transfer_atomic_publish(size_t class_index,
         return;
     }
 
+    hplf_transfer_list_mark_batch(list);
     /* I03/I05: copy the shared address, but never dereference it while shared. */
     observed = atomic_load_explicit(&heads[class_index].value,
                                     memory_order_relaxed);
@@ -107,7 +108,7 @@ void hplf_transfer_atomic_detach(size_t class_index,
 #endif
 
     /* I04: only the successful exchange owner may now follow next_free links. */
-    hplf_transfer_list_from_chain(list, first);
+    hplf_transfer_list_from_batches(list, first);
 }
 
 bool hplf_transfer_atomic_is_lock_free(void)

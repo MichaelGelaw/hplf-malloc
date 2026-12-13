@@ -19,6 +19,7 @@ void hplf_transfer_mutex_publish(size_t class_index,
         return;
     }
 
+    hplf_transfer_list_mark_batch(list);
     /* I02/I03: the private tail link is written before the mutex publishes it. */
     (void)pthread_mutex_lock(&transfers.mutex);
     list->last->next_free = transfers.heads[class_index];
@@ -40,7 +41,7 @@ void hplf_transfer_mutex_detach(size_t class_index,
     (void)pthread_mutex_unlock(&transfers.mutex);
 
     /* Traversal begins only after the mutex transferred exclusive ownership. */
-    hplf_transfer_list_from_chain(list, first);
+    hplf_transfer_list_from_batches(list, first);
 }
 
 #ifdef HPLF_TESTING

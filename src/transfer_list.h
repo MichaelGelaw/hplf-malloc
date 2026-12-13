@@ -37,6 +37,31 @@ static inline void hplf_transfer_list_from_chain(
     list->count = count;
 }
 
+/* SD-023: record the private batch before publication. The tail's link will
+ * point to the next batch. Only the detach owner may read these summaries.
+ * Republishing a remainder coalesces it into one batch, even after a split. */
+static inline void hplf_transfer_list_mark_batch(
+    const struct hplf_transfer_list *list)
+{
+    list->first->owner.small.batch_tail = list->last;
+    list->first->batch_count = list->count;
+}
+
+static inline void hplf_transfer_list_from_batches(
+    struct hplf_transfer_list *list,
+    struct hplf_block *first)
+{
+    struct hplf_block *head = first;
+
+    hplf_transfer_list_clear(list);
+    list->first = first;
+    while (head != NULL) {
+        list->count += head->batch_count;
+        list->last = head->owner.small.batch_tail;
+        head = list->last->next_free;
+    }
+}
+
 /* Moves at most maximum_count leading nodes from source into output. */
 static inline void hplf_transfer_list_take_prefix(
     struct hplf_transfer_list *source,

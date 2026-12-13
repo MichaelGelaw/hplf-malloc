@@ -64,6 +64,33 @@ static int test_hit_miss_and_snapshot(void)
     return 0;
 }
 
+static int test_multiple_batches(void)
+{
+    void *slots[160];
+    struct hplf_cached_test_snapshot snapshot;
+    for (size_t i = 0; i < 160; ++i) {
+        slots[i] = hplf_malloc(512);
+        CHECK(slots[i] != NULL);
+    }
+    for (size_t i = 0; i < 160; ++i) {
+        hplf_free(slots[i]);
+        if (i % 7 == 6) {
+            hplf_thread_flush();
+        }
+    }
+    hplf_thread_flush();
+    /* A refill spans multiple publications and splits a batch. */
+    void *live = hplf_malloc(512);
+    CHECK(live != NULL);
+    CHECK(hplf_cached_test_snapshot(&snapshot));
+    CHECK(snapshot.live_blocks == 1 && snapshot.current_local_blocks == 15);
+    hplf_free(live);
+    hplf_thread_flush();
+    CHECK(check_fully_shared() == 0);
+    CHECK(hplf_trim_quiescent() != 0);
+    return 0;
+}
+
 static int test_live_snapshot(void)
 {
     struct hplf_cached_test_snapshot snapshot;
@@ -119,6 +146,7 @@ int main(void)
     struct hplf_cached_test_stats stats;
 
     CHECK(test_hit_miss_and_snapshot() == 0);
+    CHECK(test_multiple_batches() == 0);
     CHECK(test_live_snapshot() == 0);
     CHECK(test_freeing_thread_ownership() == 0);
     hplf_cached_test_stats_get(&stats);
