@@ -1,6 +1,12 @@
 #ifndef HPLF_TRANSFER_H
 #define HPLF_TRANSFER_H
 
+#ifdef HPLF_TELEMETRY
+#include <stddef.h>
+/* Only the selected backend defines this observer. No concurrent traversal. */
+struct hplf_block *hplf_transfer_peek_quiescent(size_t class_index);
+#endif
+
 #if defined(HPLF_VARIANT_CACHED_MUTEX) && defined(HPLF_VARIANT_CACHED_ATOMIC)
 #error "select exactly one cached transfer implementation"
 #elif defined(HPLF_VARIANT_CACHED_MUTEX)

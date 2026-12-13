@@ -13,6 +13,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 option(HPLF_ENABLE_ASAN_UBSAN "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(HPLF_ENABLE_TSAN "Enable ThreadSanitizer" OFF)
 option(HPLF_BUILD_JEMALLOC_COMPARATOR "Build optional jemalloc comparison targets" OFF)
+option(HPLF_BUILD_TELEMETRY "Build separate instrumented allocator diagnostics" OFF)
 
 if(HPLF_ENABLE_ASAN_UBSAN AND HPLF_ENABLE_TSAN)
     message(FATAL_ERROR "ASan/UBSan and TSan must run in separate builds")
@@ -162,6 +163,28 @@ install(TARGETS hplf_static hplf_shared
 install(FILES include/hplf/allocator.h
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/hplf
 )
+
+if(HPLF_BUILD_TELEMETRY)
+    # Keep diagnostic objects out of all installed and timed targets.
+    foreach(variant IN ITEMS locked cached_mutex cached_atomic)
+        set(target hplf_telemetry_${variant})
+        string(TOUPPER "${variant}" suffix)
+        if(variant STREQUAL "locked")
+            set(sources ${HPLF_SOURCES})
+        else()
+            set(sources ${HPLF_${suffix}_SOURCES})
+        endif()
+        add_library(${target} STATIC ${sources} src/telemetry.c)
+        hplf_configure_target(${target})
+        target_compile_definitions(${target} PUBLIC HPLF_TELEMETRY)
+        if(NOT variant STREQUAL "locked")
+            target_compile_definitions(${target} PRIVATE
+                HPLF_VARIANT_CACHED HPLF_VARIANT_${suffix})
+        endif()
+        target_include_directories(${target} PUBLIC include src)
+        target_link_libraries(${target} PUBLIC Threads::Threads)
+    endforeach()
+endif()
 
 if(BUILD_TESTING)
     add_subdirectory(tests)

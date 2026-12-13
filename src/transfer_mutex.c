@@ -1,4 +1,5 @@
 #include "transfer_mutex.h"
+#include "telemetry.h"
 
 #include <pthread.h>
 
@@ -19,9 +20,11 @@ void hplf_transfer_mutex_publish(size_t class_index,
         return;
     }
 
+    HPLF_COUNT(publications, 1);
+    HPLF_COUNT(published_blocks, list->count);
     hplf_transfer_list_mark_batch(list);
     /* I02/I03: the private tail link is written before the mutex publishes it. */
-    (void)pthread_mutex_lock(&transfers.mutex);
+    (void)HPLF_LOCK(&transfers.mutex, transfer);
     list->last->next_free = transfers.heads[class_index];
     transfers.heads[class_index] = list->first;
     (void)pthread_mutex_unlock(&transfers.mutex);
@@ -35,14 +38,24 @@ void hplf_transfer_mutex_detach(size_t class_index,
 {
     struct hplf_block *first;
 
-    (void)pthread_mutex_lock(&transfers.mutex);
+    (void)HPLF_LOCK(&transfers.mutex, transfer);
     first = transfers.heads[class_index];
     transfers.heads[class_index] = NULL;
     (void)pthread_mutex_unlock(&transfers.mutex);
 
     /* Traversal begins only after the mutex transferred exclusive ownership. */
     hplf_transfer_list_from_batches(list, first);
+    HPLF_COUNT(detaches, 1);
+    HPLF_COUNT(empty_detaches, first == NULL);
+    HPLF_COUNT(detached_blocks, list->count);
 }
+
+#ifdef HPLF_TELEMETRY
+struct hplf_block *hplf_transfer_peek_quiescent(size_t class_index)
+{
+    return transfers.heads[class_index];
+}
+#endif
 
 #ifdef HPLF_TESTING
 void hplf_transfer_mutex_snapshot(size_t counts[HPLF_SIZE_CLASS_COUNT])

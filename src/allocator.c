@@ -4,6 +4,7 @@
 #include "os_memory.h"
 #include "size_class.h"
 #include "slab.h"
+#include "telemetry.h"
 
 #ifdef HPLF_TESTING
 #include "allocator_test.h"
@@ -47,6 +48,7 @@ static void *hplf_allocate_small(size_t requested_size,
                                  size_t class_index,
                                  size_t class_capacity)
 {
+    HPLF_COUNT(small_requests, 1);
 #ifdef HPLF_VARIANT_CACHED
     struct hplf_transfer_list available;
     struct hplf_transfer_list direct;
@@ -58,6 +60,7 @@ static void *hplf_allocate_small(size_t requested_size,
                                    : NULL;
 
     if (block != NULL) {
+        HPLF_COUNT(cache_hits, 1);
 #ifdef HPLF_TESTING
         ++cached_test_stats.local_hits;
 #endif
@@ -65,11 +68,13 @@ static void *hplf_allocate_small(size_t requested_size,
         return hplf_block_payload(block);
     }
 
+    HPLF_COUNT(cache_misses, cache != NULL);
+    HPLF_COUNT(cache_bypasses, cache == NULL);
     hplf_transfer_detach(class_index, &available);
     if (available.first == NULL) {
         struct hplf_slab *slab;
         struct hplf_block *new_free_list;
-        int error = pthread_mutex_lock(&allocator_state.registry_mutex);
+        int error = HPLF_LOCK(&allocator_state.registry_mutex, registry);
 
         if (error != 0) {
             errno = error;
@@ -111,11 +116,14 @@ static void *hplf_allocate_small(size_t requested_size,
                                  class_index,
                                  class_capacity,
                                  &available);
+        /* This class was empty immediately before the refill. */
+        HPLF_COUNT(refill_blocks, cache->counts[class_index]);
         block = hplf_thread_cache_take(cache,
                                        class_index,
                                        class_capacity);
     }
     if (block == NULL) {
+        HPLF_COUNT(direct_takes, 1);
         hplf_transfer_list_take_prefix(&available, 1, &direct);
         block = direct.first;
         hplf_transfer_list_clear(&direct);
@@ -134,7 +142,7 @@ static void *hplf_allocate_small(size_t requested_size,
     return hplf_block_payload(block);
 #else
     struct hplf_block *block;
-    int error = pthread_mutex_lock(&allocator_state.registry_mutex);
+    int error = HPLF_LOCK(&allocator_state.registry_mutex, registry);
 
     if (error != 0) {
         errno = error;
@@ -259,13 +267,14 @@ void hplf_free(void *pointer)
                                                   class_index,
                                                   &eviction_class,
                                                   &eviction)) {
+            HPLF_COUNT(evicted_blocks, eviction.count);
 #ifdef HPLF_TESTING
             cached_test_stats.published_blocks += eviction.count;
 #endif
             hplf_transfer_publish(eviction_class, &eviction);
         }
 #else
-        if (pthread_mutex_lock(&allocator_state.registry_mutex) == 0) {
+        if (HPLF_LOCK(&allocator_state.registry_mutex, registry) == 0) {
             block->requested_size = 0;
             block->next_free = allocator_state.free_lists[class_index];
             allocator_state.free_lists[class_index] = block;
@@ -368,6 +377,49 @@ void hplf_thread_flush(void)
     /* ADR-006: the locked baseline has no thread-local cache to publish. */
 #endif
 }
+
+#ifdef HPLF_TELEMETRY
+struct hplf_heap hplf_telemetry_heap_quiescent(void)
+{
+    struct hplf_heap heap = {0};
+    struct hplf_slab *slab;
+
+    /* All workers have flushed and stopped. Borrow trim's scratch counts
+     * without reordering lists, detaching heads or changing ownership. */
+    for (slab = allocator_state.slabs; slab != NULL; slab = slab->next) {
+        slab->trim_free_count = 0;
+    }
+    for (size_t i = 0; i < HPLF_SIZE_CLASS_COUNT; ++i) {
+#ifdef HPLF_VARIANT_CACHED
+        struct hplf_block *block = hplf_transfer_peek_quiescent(i);
+#else
+        struct hplf_block *block = allocator_state.free_lists[i];
+#endif
+        for (; block != NULL; block = block->next_free) {
+            ++block->owner.small.slab->trim_free_count;
+        }
+    }
+    for (slab = allocator_state.slabs; slab != NULL; slab = slab->next) {
+        size_t free_count = slab->trim_free_count;
+        size_t live = slab->slot_count - free_count;
+        ++heap.slabs;
+        heap.slab_bytes += slab->mapping_length;
+        heap.slots += slab->slot_count;
+        heap.live_slots += live;
+        heap.live_capacity += live * slab->class_capacity;
+        heap.metadata_padding_bytes += slab->mapping_length -
+                                       slab->slot_count * slab->class_capacity;
+        if (live == 0) {
+            heap.free_slab_bytes += slab->mapping_length;
+        } else {
+            heap.partial_free_slots += free_count;
+            heap.partial_free_capacity += free_count * slab->class_capacity;
+        }
+        slab->trim_free_count = 0;
+    }
+    return heap;
+}
+#endif
 
 static void hplf_trim_partition_free_blocks(
     struct hplf_block *free_lists[HPLF_SIZE_CLASS_COUNT])

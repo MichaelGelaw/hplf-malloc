@@ -1,4 +1,5 @@
 #include "transfer_atomic.h"
+#include "telemetry.h"
 
 #include <stdatomic.h>
 
@@ -50,6 +51,8 @@ void hplf_transfer_atomic_publish(size_t class_index,
         return;
     }
 
+    HPLF_COUNT(publications, 1);
+    HPLF_COUNT(published_blocks, list->count);
     hplf_transfer_list_mark_batch(list);
     /* I03/I05: copy the shared address, but never dereference it while shared. */
     observed = atomic_load_explicit(&heads[class_index].value,
@@ -80,6 +83,7 @@ void hplf_transfer_atomic_publish(size_t class_index,
                                                   memory_order_relaxed)) {
             break;
         }
+        HPLF_COUNT(cas_retries, 1);
 #ifdef HPLF_TRANSFER_ATOMIC_TESTING
         (void)atomic_fetch_add_explicit(&test_compare_exchange_failures,
                                         1,
@@ -109,7 +113,17 @@ void hplf_transfer_atomic_detach(size_t class_index,
 
     /* I04: only the successful exchange owner may now follow next_free links. */
     hplf_transfer_list_from_batches(list, first);
+    HPLF_COUNT(detaches, 1);
+    HPLF_COUNT(empty_detaches, first == NULL);
+    HPLF_COUNT(detached_blocks, list->count);
 }
+
+#ifdef HPLF_TELEMETRY
+struct hplf_block *hplf_transfer_peek_quiescent(size_t class_index)
+{
+    return atomic_load_explicit(&heads[class_index].value, memory_order_acquire);
+}
+#endif
 
 bool hplf_transfer_atomic_is_lock_free(void)
 {

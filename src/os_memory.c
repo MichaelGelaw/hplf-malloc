@@ -1,6 +1,7 @@
 #include "os_memory.h"
 
 #include "checked_math.h"
+#include "telemetry.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -149,6 +150,9 @@ bool hplf_os_map(size_t minimum_length, struct hplf_os_mapping *output)
     if (base == MAP_FAILED) {
         return false;
     }
+#ifdef HPLF_TELEMETRY
+    hplf_telemetry_map(mapping_length);
+#endif
 
 #ifdef HPLF_TESTING
     atomic_fetch_add_explicit(&fault_state.successful_maps, 1, memory_order_relaxed);
@@ -190,6 +194,9 @@ bool hplf_os_unmap(struct hplf_os_mapping *mapping, size_t *released_bytes)
     if (munmap(base, length) != 0) {
         return false;
     }
+#ifdef HPLF_TELEMETRY
+    hplf_telemetry_unmap(length);
+#endif
 
 #ifdef HPLF_TESTING
     atomic_fetch_add_explicit(&fault_state.successful_unmaps, 1, memory_order_relaxed);

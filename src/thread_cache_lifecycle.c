@@ -2,6 +2,7 @@
 
 #include "checked_math.h"
 #include "os_memory.h"
+#include "telemetry.h"
 #include "transfer.h"
 
 #include <errno.h>
@@ -165,6 +166,9 @@ static struct hplf_cache_descriptor *map_descriptor(void)
     if (mapping == MAP_FAILED) {
         return NULL;
     }
+#ifdef HPLF_TELEMETRY
+    hplf_telemetry_map(mapping_length);
+#endif
     descriptor = mapping;
     descriptor->mapping_base = mapping;
     descriptor->mapping_length = mapping_length;
