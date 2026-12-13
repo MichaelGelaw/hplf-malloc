@@ -40,7 +40,7 @@ for mode in STATIC SHARED; do
     fi
 
     LD_LIBRARY_PATH="$prefix/lib" \
-        "$source_dir/scripts/test_worker_pool.sh" \
+        bash "$source_dir/scripts/test_worker_pool.sh" \
         "$client_build/libc_worker_pool_installed" \
         "$client_build/hplf_worker_pool_installed" \
         "$mode"
