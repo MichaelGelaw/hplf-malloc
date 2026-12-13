@@ -3,6 +3,7 @@
 #include "checked_math.h"
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -198,4 +199,57 @@ bool hplf_os_unmap(struct hplf_os_mapping *mapping, size_t *released_bytes)
     mapping->length = 0;
     *released_bytes = length;
     return true;
+}
+
+/* SD-022: only dead large allocations and flushed cache descriptors enter
+ * this list. Neither can be reused by the caller, even if munmap fails. */
+struct pending_mapping {
+    struct pending_mapping *next;
+    size_t length;
+    void (*on_release)(size_t);
+};
+
+static pthread_mutex_t pending_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct pending_mapping *pending;
+
+size_t hplf_os_release(void *base, size_t length, void (*on_release)(size_t))
+{
+    struct hplf_os_mapping mapping = {base, length};
+    size_t released;
+
+    if (hplf_os_unmap(&mapping, &released)) {
+        if (on_release != NULL) {
+            on_release(released);
+        }
+        return released;
+    }
+
+    /* Serialize only failed releases. No allocator call is needed for storage. */
+    struct pending_mapping *entry = base;
+    (void)pthread_mutex_lock(&pending_mutex);
+    *entry = (struct pending_mapping){pending, length, on_release};
+    pending = entry;
+    (void)pthread_mutex_unlock(&pending_mutex);
+    return 0;
+}
+
+size_t hplf_os_retry_quiescent(void)
+{
+    size_t total = 0;
+
+    /* Quiescence excludes other releasers. Detach once so a persistent
+     * failure is queued for the next trim, never retried in a tight loop. */
+    (void)pthread_mutex_lock(&pending_mutex);
+    struct pending_mapping *entry = pending;
+    pending = NULL;
+    (void)pthread_mutex_unlock(&pending_mutex);
+    while (entry != NULL) {
+        struct pending_mapping saved = *entry;
+        size_t released = hplf_os_release(entry, saved.length, saved.on_release);
+        if (!hplf_size_add(total, released, &total)) {
+            total = SIZE_MAX;
+        }
+        entry = saved.next;
+    }
+    return total;
 }

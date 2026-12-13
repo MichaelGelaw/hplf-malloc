@@ -37,7 +37,8 @@ HPLF_PUBLIC void *hplf_realloc(void *pointer, size_t size);
 HPLF_PUBLIC void hplf_thread_flush(void);
 
 /*
- * Releases wholly free slabs and returns the number of bytes unmapped. The caller
+ * Releases wholly free slabs, retries failed mapping releases, and returns
+ * the total number of bytes successfully unmapped by this call. The caller
  * must stop allocator activity and flush every participating thread first.
  */
 HPLF_PUBLIC size_t hplf_trim_quiescent(void);

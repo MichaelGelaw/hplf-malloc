@@ -24,6 +24,11 @@ bool hplf_os_map(size_t minimum_length, struct hplf_os_mapping *output);
  */
 bool hplf_os_unmap(struct hplf_os_mapping *mapping, size_t *released_bytes);
 
+/* Consumes an entire writable mapping. After a failure its first page holds
+ * the retry record. The optional callback runs once, after successful release. */
+size_t hplf_os_release(void *base, size_t length, void (*on_release)(size_t));
+size_t hplf_os_retry_quiescent(void);
+
 #ifdef HPLF_TESTING
 struct hplf_os_test_counters {
     size_t page_queries;

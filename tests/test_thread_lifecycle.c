@@ -1,6 +1,7 @@
 #include <hplf/allocator.h>
 
 #include "allocator_test.h"
+#include "os_memory.h"
 #include "thread_cache_lifecycle.h"
 
 #include <pthread.h>
@@ -186,6 +187,29 @@ static int test_registration_failure(void)
     return 0;
 }
 
+static int test_descriptor_unmap_failure(void)
+{
+    struct hplf_cache_lifecycle_test_stats stats;
+    pthread_t thread;
+    void *result;
+
+    hplf_cache_lifecycle_test_reset();
+    hplf_os_test_faults_reset();
+    hplf_os_test_fail_unmap_on(1);
+    CHECK(pthread_create(&thread, NULL, allocate_and_free, NULL) == 0);
+    CHECK(pthread_join(thread, &result) == 0 && result == NULL);
+    hplf_cache_lifecycle_test_get(&stats);
+    CHECK(stats.destructor_calls == 1 && stats.active_descriptors == 1);
+    CHECK(stats.descriptor_unmaps == 0);
+    CHECK(check_fully_shared() == 0);
+    CHECK(hplf_trim_quiescent() > stats.descriptor_bytes_mapped);
+    hplf_cache_lifecycle_test_get(&stats);
+    CHECK(stats.active_descriptors == 0 && stats.descriptor_unmaps == 1);
+    CHECK(stats.descriptor_bytes_mapped == stats.descriptor_bytes_unmapped);
+    CHECK(hplf_trim_quiescent() == 0);
+    return 0;
+}
+
 static int test_late_callback_path(void)
 {
     struct hplf_cache_lifecycle_test_stats before;
@@ -285,6 +309,8 @@ int main(int argc, char **argv)
         result = test_map_failure();
     } else if (strcmp(argv[1], "registration-failure") == 0) {
         result = test_registration_failure();
+    } else if (strcmp(argv[1], "descriptor-unmap") == 0) {
+        result = test_descriptor_unmap_failure();
     } else if (strcmp(argv[1], "late-callback") == 0) {
         result = test_late_callback_path();
     } else if (strcmp(argv[1], "callback-order") == 0) {

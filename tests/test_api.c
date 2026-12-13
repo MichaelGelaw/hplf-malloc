@@ -63,6 +63,42 @@ static int test_calloc_zeroes_reused_storage(void)
     return 0;
 }
 
+static int test_deferred_unmap(void)
+{
+    struct hplf_os_test_counters counters;
+    size_t page_size;
+    unsigned char *first;
+    void *second;
+
+    hplf_thread_flush();
+    (void)hplf_trim_quiescent();
+    hplf_os_test_faults_reset();
+    CHECK(hplf_os_page_size(&page_size));
+    first = hplf_malloc(8192);
+    second = hplf_malloc(8192);
+    CHECK(first != NULL && second != NULL);
+    first[0] = 42;
+    hplf_os_test_fail_unmap_on(1);
+    errno = ERANGE;
+    hplf_free(second);
+    CHECK(errno == ERANGE);
+
+    /* A successful move consumes the old mapping even if its release fails. */
+    hplf_os_test_fail_unmap_on(2);
+    first = hplf_realloc(first, 8192 + page_size);
+    CHECK(first != NULL && first[0] == 42);
+    hplf_free(first);
+    hplf_os_test_fail_unmap_on(4);
+    size_t one_mapping = (8192 / page_size + 1) * page_size;
+    CHECK(hplf_trim_quiescent() == one_mapping);
+    CHECK(hplf_trim_quiescent() == one_mapping);
+    CHECK(hplf_trim_quiescent() == 0);
+    hplf_os_test_get_counters(&counters);
+    CHECK(counters.successful_maps == 3 && counters.successful_unmaps == 3);
+    CHECK(counters.unmap_attempts == 6);
+    return 0;
+}
+
 static int test_realloc_paths(void)
 {
     unsigned char *pointer;
@@ -147,6 +183,7 @@ int main(void)
     CHECK(test_null_zero_and_limits() == 0);
     CHECK(test_calloc_zeroes_reused_storage() == 0);
     CHECK(test_realloc_paths() == 0);
+    CHECK(test_deferred_unmap() == 0);
     hplf_thread_flush();
     return 0;
 }

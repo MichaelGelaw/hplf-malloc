@@ -1,6 +1,7 @@
 #include "thread_cache_lifecycle.h"
 
 #include "checked_math.h"
+#include "os_memory.h"
 #include "transfer.h"
 
 #include <errno.h>
@@ -71,12 +72,19 @@ static size_t flush_descriptor(struct hplf_cache_descriptor *descriptor)
     return published;
 }
 
+#ifdef HPLF_TESTING
+static void descriptor_released(size_t length)
+{
+    HPLF_TEST_INCREMENT(descriptor_unmaps);
+    HPLF_TEST_ADD(descriptor_bytes_unmapped, length);
+    (void)atomic_fetch_sub_explicit(&test_stats.active_descriptors, 1,
+                                    memory_order_relaxed);
+}
+#endif
+
 static void release_descriptor(struct hplf_cache_descriptor *descriptor,
                                bool count_destructor)
 {
-    void *mapping_base;
-    size_t mapping_length;
-
     if (descriptor == NULL) {
         return;
     }
@@ -86,17 +94,12 @@ static void release_descriptor(struct hplf_cache_descriptor *descriptor,
     }
     (void)flush_descriptor(descriptor);
 
-    mapping_base = descriptor->mapping_base;
-    mapping_length = descriptor->mapping_length;
-    if (munmap(mapping_base, mapping_length) == 0) {
-        HPLF_TEST_INCREMENT(descriptor_unmaps);
-        HPLF_TEST_ADD(descriptor_bytes_unmapped, mapping_length);
 #ifdef HPLF_TESTING
-        (void)atomic_fetch_sub_explicit(&test_stats.active_descriptors,
-                                        1,
-                                        memory_order_relaxed);
+    hplf_os_release(descriptor->mapping_base, descriptor->mapping_length,
+                    descriptor_released);
+#else
+    hplf_os_release(descriptor->mapping_base, descriptor->mapping_length, NULL);
 #endif
-    }
 }
 
 static void destroy_descriptor(void *value)

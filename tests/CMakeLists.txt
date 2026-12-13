@@ -23,6 +23,7 @@ add_executable(hplf_test_os_memory
     ${PROJECT_SOURCE_DIR}/src/os_memory.c
 )
 hplf_configure_target(hplf_test_os_memory)
+target_link_libraries(hplf_test_os_memory PRIVATE Threads::Threads)
 target_compile_definitions(hplf_test_os_memory PRIVATE HPLF_TESTING)
 target_include_directories(hplf_test_os_memory PRIVATE ${PROJECT_SOURCE_DIR}/src)
 
@@ -232,6 +233,7 @@ foreach(scenario IN ITEMS
         key-failure
         map-failure
         registration-failure
+        descriptor-unmap
         late-callback
         callback-order)
     add_test(NAME thread_lifecycle_${scenario}
@@ -397,6 +399,7 @@ foreach(scenario IN ITEMS
         key-failure
         map-failure
         registration-failure
+        descriptor-unmap
         late-callback
         callback-order)
     add_test(NAME atomic_thread_lifecycle_${scenario}

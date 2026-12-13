@@ -229,14 +229,7 @@ void hplf_free(void *pointer)
 
     block = hplf_block_from_payload(pointer);
     if (block->kind == HPLF_BLOCK_LARGE) {
-        struct hplf_os_mapping mapping = {
-            .base = block->owner.large.base,
-            .length = block->owner.large.length
-        };
-        size_t released_bytes;
-
-        /* Read all prefix fields before unmap destroys the block's storage. */
-        (void)hplf_os_unmap(&mapping, &released_bytes);
+        hplf_os_release(block->owner.large.base, block->owner.large.length, NULL);
         errno = saved_errno;
         return;
     }
@@ -422,7 +415,7 @@ static void hplf_trim_restore_slab_blocks(
 size_t hplf_trim_quiescent(void)
 {
     struct hplf_slab **registry_link;
-    size_t released_total = 0;
+    size_t released_total;
 #ifdef HPLF_VARIANT_CACHED
     struct hplf_transfer_list detached[HPLF_SIZE_CLASS_COUNT];
     struct hplf_block *free_lists[HPLF_SIZE_CLASS_COUNT];
@@ -434,6 +427,7 @@ size_t hplf_trim_quiescent(void)
     if (pthread_mutex_lock(&allocator_state.registry_mutex) != 0) {
         return 0;
     }
+    released_total = hplf_os_retry_quiescent();
 
 #ifdef HPLF_VARIANT_CACHED
     /* The public precondition guarantees no peer publisher overlaps this detach. */
