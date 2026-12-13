@@ -506,6 +506,16 @@ foreach(scenario IN ITEMS realloc payload clock queue ring error-buffer latency)
 endforeach()
 
 find_package(Python3 3.10 COMPONENTS Interpreter REQUIRED)
+if(HPLF_BUILD_TELEMETRY)
+    add_test(NAME telemetry_replay
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_telemetry.py
+            $<TARGET_FILE:hplf_diagnose_locked>
+            $<TARGET_FILE:hplf_diagnose_cached_mutex>
+            $<TARGET_FILE:hplf_diagnose_cached_atomic>
+            $<TARGET_FILE:hplf_bench_locked>)
+    set_tests_properties(telemetry_replay PROPERTIES
+        LABELS "benchmark;telemetry" TIMEOUT 60)
+endif()
 add_test(NAME analysis_validation
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_analysis.py)
 set_tests_properties(analysis_validation PROPERTIES

@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure
-        run: cmake --preset "${{ matrix.preset }}"
+        run: cmake --preset "${{ matrix.preset }}" -DHPLF_BUILD_TELEMETRY=ON
       - name: Build
         run: cmake --build --preset "${{ matrix.preset }}"
       - name: Test
